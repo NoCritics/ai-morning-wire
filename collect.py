@@ -167,7 +167,7 @@ def feed_source_stories(fetch_page, feeds, now, since_hours, sleep, notes, failu
     The pauses between Reddit requests and before a retry add up to at most REDDIT_MAX_WAIT_SECONDS per run, since
     the morning run has a time limit: a Reddit feed whose next pause would go past it is skipped and only noted."""
     found = []
-    reddit_requested = False
+    reddit_pacing = {"requested": False}
     reddit_waited_seconds = 0
 
     def sleep_within_the_reddit_budget(seconds):
@@ -178,17 +178,10 @@ def feed_source_stories(fetch_page, feeds, now, since_hours, sleep, notes, failu
         sleep(seconds)
 
     for user_feed in feeds:
-        after_another_reddit_request = reddit_requested
-        if feed.is_reddit(user_feed["url"]):
-            reddit_requested = True  # even when this request fails, the next one to Reddit waits
         try:
-            entries = feed.parse_entries(feed.fetch_feed_xml(fetch_page, user_feed["url"], sleep_within_the_reddit_budget, after_another_reddit_request))[1]
-            has_dated_entry = False
-            for entry in entries:
-                if entry["published"] is not None:
-                    has_dated_entry = True
-                    break
-            if not has_dated_entry:
+            feed_xml = feed.fetch_feed_xml(fetch_page, user_feed["url"], sleep_within_the_reddit_budget, reddit_pacing)
+            feed_title, entries = feed.parse_entries(feed_xml)
+            if not feed.has_dated_entry(entries):
                 notes.append(f"{user_feed['name']} feed has no dated entries")
                 continue
             found.extend(discovery.feed_stories(entries, user_feed, now, since_hours))
@@ -198,8 +191,9 @@ def feed_source_stories(fetch_page, feeds, now, since_hours, sleep, notes, failu
             notes.append(f"{user_feed['name']} feed unreadable: {error}")
             failures[user_feed["name"]] = str(error)
         except Exception as error:  # one odd feed must not stop the morning run
-            notes.append(f"{user_feed['name']} feed unreadable: {unexpected_error_text(error)}")
-            failures[user_feed["name"]] = unexpected_error_text(error)
+            error_text = unexpected_error_text(error)
+            notes.append(f"{user_feed['name']} feed unreadable: {error_text}")
+            failures[user_feed["name"]] = error_text
     return found
 
 

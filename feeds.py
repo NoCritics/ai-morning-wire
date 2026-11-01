@@ -42,12 +42,12 @@ FEEDS_FILE_HEADER = (
 )
 
 
-def reddit_feed_url(name):
-    """The RSS address of a subreddit given as LocalLLaMA, r/LocalLLaMA or /r/LocalLLaMA, or None for a bad name."""
-    name = name.strip().removeprefix("/").removeprefix("r/")
+def subreddit_name(typed):
+    """The bare name of a subreddit typed as LocalLLaMA, r/LocalLLaMA or /r/LocalLLaMA, or None for a bad name."""
+    name = typed.strip().removeprefix("/").removeprefix("r/")
     if SUBREDDIT_NAME.fullmatch(name) is None:
         return None
-    return f"https://www.reddit.com/r/{name}/.rss"
+    return name
 
 
 def without_control_characters(text):
@@ -68,21 +68,17 @@ def plain_text(text):
     return cleaned
 
 
-def check_feed(url, fetch_page, sleep, after_another_reddit_request):
+def check_feed(url, fetch_page, sleep, reddit_pacing):
     """Reads the feed once: its title, up to three newest entry titles and whether its entries carry dates.
 
     Raises sources.SourceError when it cannot be fetched and ElementTree.ParseError when it is not a feed.
     """
-    feed_xml = feed.fetch_feed_xml(fetch_page, url, sleep, after_another_reddit_request)
+    feed_xml = feed.fetch_feed_xml(fetch_page, url, sleep, reddit_pacing)
     title, entries = feed.parse_entries(feed_xml)
     newest_titles = []
-    dated = False
-    for entry in entries:
-        if len(newest_titles) < NEWEST_TITLES_SHOWN:
-            newest_titles.append(entry["title"])
-        if entry["published"] is not None:
-            dated = True
-    return {"title": title, "newest_titles": newest_titles, "dated": dated}
+    for entry in entries[:NEWEST_TITLES_SHOWN]:
+        newest_titles.append(entry["title"])
+    return {"title": title, "newest_titles": newest_titles, "dated": feed.has_dated_entry(entries)}
 
 
 def format_feeds_toml(feeds):
@@ -96,24 +92,20 @@ def format_feeds_toml(feeds):
     return text
 
 
-def describe_feed(feed_settings):
-    kind = "AI only" if feed_settings["ai_only"] else "everything"
-    return f"{plain_text(feed_settings['name'])} — {feed_settings['url']} — {kind}"
-
-
 def show_feed_list(feeds, show):
     if len(feeds) == 0:
         show("No feeds yet.")
         return
     show("Your feeds:")
     for number, feed_settings in enumerate(feeds, start=1):
-        show(f"  {number}. {describe_feed(feed_settings)}")
+        kind = "AI only" if feed_settings["ai_only"] else "everything"
+        show(f"  {number}. {plain_text(feed_settings['name'])} — {feed_settings['url']} — {kind}")
 
 
-def try_check(url, fetch_page, sleep, after_another_reddit_request):
+def try_check(url, fetch_page, sleep, reddit_pacing):
     """(result, None) when the feed read fine, or (None, the reason) when it did not."""
     try:
-        return check_feed(url, fetch_page, sleep, after_another_reddit_request), None
+        return check_feed(url, fetch_page, sleep, reddit_pacing), None
     except sources.SourceError as error:
         return None, f"not found or blocked: {plain_text(str(error))}"
     except ElementTree.ParseError as error:
@@ -156,26 +148,25 @@ def names_in_use(feeds):
     return names
 
 
-def add_subreddits(feeds, ask, show, fetch_page, sleep, state):
+def add_subreddits(feeds, ask, show, fetch_page, sleep, reddit_pacing):
     answer = ask("Add subreddits? Type names separated by spaces, or press Enter to skip. ")
     for typed_name in answer.split():
-        url = reddit_feed_url(typed_name)
-        if url is None:
+        name = subreddit_name(typed_name)
+        if name is None:
             show(f"'{plain_text(typed_name)}' is not a subreddit name (2 to 21 letters, digits or underscores).")
             continue
-        feed_name = "r/" + url.split("/r/")[1].split("/")[0]
+        feed_name = "r/" + name
+        url = f"https://www.reddit.com/r/{name}/.rss"
         if feed_name in names_in_use(feeds):
             show(f"{feed_name} is already in your feeds.")
             continue
-        result, problem = try_check(url, fetch_page, sleep, state["reddit_requested"])
-        state["reddit_requested"] = True
+        result, problem = try_check(url, fetch_page, sleep, reddit_pacing)
         if problem is not None:
             show(f"Skipping {feed_name}: {problem}")
             continue
         ai_only = ask_whether_ai_only(ask, feed_name)
         feeds.append({"name": feed_name, "url": url, "ai_only": ai_only, "max": config.FEED_DEFAULT_MAX})
         show(f"Added {feed_name}.")
-        state["changed"] = True
 
 
 def ask_feed_name(feeds, default_name, ask, show):
@@ -194,7 +185,7 @@ def ask_feed_name(feeds, default_name, ask, show):
             return None
 
 
-def add_pasted_feeds(feeds, ask, show, fetch_page, sleep, state):
+def add_pasted_feeds(feeds, ask, show, fetch_page, sleep, reddit_pacing):
     while True:
         link = without_control_characters(ask("Add a feed? Paste its link, or press Enter to finish. ")).strip()
         if link == "":
@@ -202,9 +193,7 @@ def add_pasted_feeds(feeds, ask, show, fetch_page, sleep, state):
         if not urls.is_web_url(link):
             show("Only http:// and https:// links work.")
             continue
-        result, problem = try_check(link, fetch_page, sleep, state["reddit_requested"])
-        if feed.is_reddit(link):
-            state["reddit_requested"] = True
+        result, problem = try_check(link, fetch_page, sleep, reddit_pacing)
         if problem is not None:
             show(problem)
             continue
@@ -223,7 +212,6 @@ def add_pasted_feeds(feeds, ask, show, fetch_page, sleep, state):
         ai_only = ask_whether_ai_only(ask, name)
         feeds.append({"name": name, "url": link, "ai_only": ai_only, "max": config.FEED_DEFAULT_MAX})
         show(f"Added {plain_text(name)}.")
-        state["changed"] = True
 
 
 def run_setup(root, ask, show, fetch_page, sleep, list_only):
@@ -236,18 +224,16 @@ def run_setup(root, ask, show, fetch_page, sleep, list_only):
     show_feed_list(existing_feeds, show)
     if list_only:
         return 0
-    feeds = existing_feeds
-    state = {"changed": False, "reddit_requested": False}
+    feeds = list(existing_feeds)  # a copy: the add steps append to it, and the end compares it with the file's feeds
     if len(feeds) > 0:
         feeds = ask_numbers_to_remove(feeds, ask, show)
-        if len(feeds) != len(existing_feeds):
-            state["changed"] = True
     show(TERMS_NOTE)
     show(REDDIT_TERMS_WARNING)
     show(REDDIT_THROTTLE_WARNING)
-    add_subreddits(feeds, ask, show, fetch_page, sleep, state)
-    add_pasted_feeds(feeds, ask, show, fetch_page, sleep, state)
-    if not state["changed"]:
+    reddit_pacing = {"requested": False}
+    add_subreddits(feeds, ask, show, fetch_page, sleep, reddit_pacing)
+    add_pasted_feeds(feeds, ask, show, fetch_page, sleep, reddit_pacing)
+    if feeds == existing_feeds:
         show("No changes.")
         return 0
     feeds_text = format_feeds_toml(feeds)

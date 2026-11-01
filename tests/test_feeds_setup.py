@@ -80,13 +80,13 @@ def run(root, answers, pages, list_only=False):
 
 
 @pytest.mark.parametrize("typed", ["LocalLLaMA", "r/LocalLLaMA", "/r/LocalLLaMA"])
-def test_reddit_feed_url(typed):
-    assert feeds.reddit_feed_url(typed) == "https://www.reddit.com/r/LocalLLaMA/.rss"
+def test_subreddit_name(typed):
+    assert feeds.subreddit_name(typed) == "LocalLLaMA"
 
 
 @pytest.mark.parametrize("typed", ["a", "bad name", "x" * 22])
-def test_reddit_feed_url_rejects_bad_names(typed):
-    assert feeds.reddit_feed_url(typed) is None
+def test_subreddit_name_rejects_bad_names(typed):
+    assert feeds.subreddit_name(typed) is None
 
 
 def test_setup_adds_a_subreddit_and_a_feed(tmp_path):

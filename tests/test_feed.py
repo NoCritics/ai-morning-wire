@@ -204,28 +204,40 @@ class FlakyFetch:
 
 def test_fetch_feed_xml_paces_and_retries_reddit():
     sleeps = []
-    xml_text = feed.fetch_feed_xml(FlakyFetch(failures=1), "https://www.reddit.com/r/x/.rss", sleeps.append, True)
+    xml_text = feed.fetch_feed_xml(FlakyFetch(failures=1), "https://www.reddit.com/r/x/.rss", sleeps.append, {"requested": True})
     assert xml_text == "<rss/>"
     assert sleeps == [5, 30]
 
 
-def test_fetch_feed_xml_does_not_pause_for_the_first_reddit_request():
+def test_fetch_feed_xml_does_not_pause_for_the_first_reddit_request_but_marks_it():
     sleeps = []
-    feed.fetch_feed_xml(FlakyFetch(failures=0), "https://www.reddit.com/r/x/.rss", sleeps.append, False)
+    reddit_pacing = {"requested": False}
+    feed.fetch_feed_xml(FlakyFetch(failures=0), "https://www.reddit.com/r/x/.rss", sleeps.append, reddit_pacing)
     assert sleeps == []
+    assert reddit_pacing == {"requested": True}
 
 
-def test_fetch_feed_xml_reraises_429_from_other_hosts():
+def test_fetch_feed_xml_reraises_429_from_other_hosts_and_leaves_reddit_pacing_alone():
     sleeps = []
+    reddit_pacing = {"requested": False}
     with pytest.raises(sources.SourceError):
-        feed.fetch_feed_xml(FlakyFetch(failures=1), "https://example.com/feed.xml", sleeps.append, True)
+        feed.fetch_feed_xml(FlakyFetch(failures=1), "https://example.com/feed.xml", sleeps.append, reddit_pacing)
     assert sleeps == []
+    assert reddit_pacing == {"requested": False}
 
 
-def test_fetch_feed_xml_reraises_a_second_reddit_429():
+def test_fetch_feed_xml_reraises_a_second_reddit_429_and_still_marks_the_request():
     sleeps = []
     fetch_page = FlakyFetch(failures=2)
+    reddit_pacing = {"requested": False}
     with pytest.raises(sources.SourceError):
-        feed.fetch_feed_xml(fetch_page, "https://www.reddit.com/r/x/.rss", sleeps.append, False)
+        feed.fetch_feed_xml(fetch_page, "https://www.reddit.com/r/x/.rss", sleeps.append, reddit_pacing)
     assert fetch_page.calls == 2
     assert sleeps == [30]
+    assert reddit_pacing == {"requested": True}
+
+
+def test_has_dated_entry():
+    assert feed.has_dated_entry([{"published": None}, {"published": "a time"}]) is True
+    assert feed.has_dated_entry([{"published": None}]) is False
+    assert feed.has_dated_entry([]) is False

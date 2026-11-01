@@ -199,9 +199,9 @@ def feed_config(url="https://example.com/feed.xml", ai_only=False, max_stories=5
     return {"name": "My Feed", "url": url, "ai_only": ai_only, "max": max_stories}
 
 
-def test_mentions_ai_matches_the_term_list():
-    assert discovery.mentions_ai("A new LLM runner") is True
-    assert discovery.mentions_ai("A faster SQLite backup tool") is False
+def test_is_ai_story_matches_the_term_list_on_any_site():
+    assert discovery.is_ai_story("A new LLM runner", "https://example.com/post") is True
+    assert discovery.is_ai_story("A faster SQLite backup tool", "https://example.com/post") is False
 
 
 def test_feed_stories_reddit_link_post_uses_the_outside_link():

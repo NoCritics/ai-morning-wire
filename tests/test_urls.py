@@ -75,3 +75,9 @@ def test_specific_page_keys_of_no_urls_is_empty():
 )
 def test_slugify_cuts_to_the_limit_without_a_trailing_hyphen(text, max_length, slug):
     assert urls.slugify(text, max_length) == slug
+
+
+def test_host_is_or_under():
+    assert urls.host_is_or_under("example.com", "example.com") is True
+    assert urls.host_is_or_under("news.example.com", "example.com") is True
+    assert urls.host_is_or_under("notexample.com", "example.com") is False

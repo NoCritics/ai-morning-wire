@@ -205,16 +205,30 @@ def is_reddit(url):
     """True for reddit.com and redd.it (Reddit's image, video and preview hosts) and their subdomains."""
     host = urls.host_of(url)
     for reddit_host in ("reddit.com", "redd.it"):
-        if host == reddit_host or host.endswith("." + reddit_host):
+        if urls.host_is_or_under(host, reddit_host):
             return True
     return False
 
 
-def fetch_feed_xml(fetch_page, url, sleep, after_another_reddit_request):
-    """The feed's text. Reddit requests are spaced out, and a 429 from Reddit is retried once after a pause."""
+def has_dated_entry(entries):
+    """True when at least one entry carries a publish time; a feed without any never delivers a story."""
+    for entry in entries:
+        if entry["published"] is not None:
+            return True
+    return False
+
+
+def fetch_feed_xml(fetch_page, url, sleep, reddit_pacing):
+    """The feed's text. Reddit requests are spaced out, and a 429 from Reddit is retried once after a pause.
+
+    reddit_pacing is {"requested": bool}, shared by every fetch in one run: after the first Reddit request (even a
+    failed one) each later one waits first.
+    """
     on_reddit = is_reddit(url)
-    if on_reddit and after_another_reddit_request:
-        sleep(REDDIT_PAUSE_SECONDS)
+    if on_reddit:
+        if reddit_pacing["requested"]:
+            sleep(REDDIT_PAUSE_SECONDS)
+        reddit_pacing["requested"] = True
     try:
         return fetch_page(url)
     except sources.SourceError as error:

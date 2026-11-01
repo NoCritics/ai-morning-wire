@@ -44,16 +44,12 @@ AI_DOMAINS = (
 )
 
 
-def mentions_ai(text):
-    return AI_TERMS.search(text) is not None
-
-
 def is_ai_story(title, url):
     host = urls.host_of(url)
     for domain in AI_DOMAINS:
-        if host == domain or host.endswith("." + domain):
+        if urls.host_is_or_under(host, domain):
             return True
-    return mentions_ai(title)
+    return AI_TERMS.search(title) is not None
 
 
 def hacker_news_search_url(now, since_hours):
@@ -282,8 +278,7 @@ def feed_stories(entries, feed, now, since_hours):
             post_text = plain_text
         else:
             source_urls = [entry["url"]]
-            entry_host = urls.host_of(entry["url"])
-            on_the_feeds_site = entry_host == feed_host or entry_host.endswith("." + feed_host)
+            on_the_feeds_site = urls.host_is_or_under(urls.host_of(entry["url"]), feed_host)
             post_text = plain_text if long_enough and on_the_feeds_site else None
         ai_check_url = outside_link if outside_link is not None else entry["url"]
         if feed["ai_only"] and not is_ai_story(entry["title"] + "\n" + plain_text, ai_check_url):

@@ -20,6 +20,11 @@ def host_of(url):
     return urlsplit(url).netloc.lower().removeprefix("www.")
 
 
+def host_is_or_under(host, domain):
+    """True when host is domain itself or one of its subdomains (news.example.com under example.com)."""
+    return host == domain or host.endswith("." + domain)
+
+
 def without_tracking(url):
     """The URL without utm_*, erid and ysclid parameters (and X's share "s" and "t"), so it matches the same page cited elsewhere."""
     parts = urlsplit(url)
