@@ -1,4 +1,4 @@
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -181,3 +181,107 @@ def test_post_headline_keeps_the_first_line_and_shortens_long_ones():
     headline = discovery.post_headline(long_line)
     assert len(headline) <= 141
     assert headline.endswith("…")
+
+
+FEED_NOW = datetime(2026, 11, 1, 8, 0, tzinfo=timezone.utc)
+LONG_TEXT = "This post explains in detail how the new open model was trained and evaluated. " * 4
+REDDIT_FEED_URL = "https://www.reddit.com/r/LocalLLaMA/.rss"
+
+
+def feed_entry(title, url, hours_ago, text_html="<p>short</p>"):
+    published = None
+    if hours_ago is not None:
+        published = FEED_NOW - timedelta(hours=hours_ago)
+    return {"url": url, "title": title, "published": published, "text_html": text_html}
+
+
+def feed_config(url="https://example.com/feed.xml", ai_only=False, max_stories=5):
+    return {"name": "My Feed", "url": url, "ai_only": ai_only, "max": max_stories}
+
+
+def test_mentions_ai_matches_the_term_list():
+    assert discovery.mentions_ai("A new LLM runner") is True
+    assert discovery.mentions_ai("A faster SQLite backup tool") is False
+
+
+def test_feed_stories_reddit_link_post_uses_the_outside_link():
+    entry = feed_entry(
+        "New model", "https://www.reddit.com/r/LocalLLaMA/comments/1/x/", 2,
+        '<a href="https://example.org/model">[link]</a> <a href="https://www.reddit.com/r/LocalLLaMA/comments/1/x/">[comments]</a>',
+    )
+    stories = discovery.feed_stories([entry], feed_config(REDDIT_FEED_URL), FEED_NOW, 48)
+    assert len(stories) == 1
+    assert stories[0]["url"] == "https://www.reddit.com/r/LocalLLaMA/comments/1/x/"
+    assert stories[0]["slug"] == "My Feed New model"
+    assert stories[0]["title"] == "New model"
+    assert stories[0]["via"] == "My Feed"
+    assert stories[0]["source_urls"] == ["https://example.org/model"]
+    assert stories[0]["post_text"] is None
+    assert stories[0]["published"] == entry["published"]
+
+
+def test_feed_stories_reddit_text_post_uses_its_own_text():
+    entry = feed_entry("Long write-up", "https://www.reddit.com/r/LocalLLaMA/comments/2/y/", 2, f"<p>{LONG_TEXT}</p>")
+    stories = discovery.feed_stories([entry], feed_config(REDDIT_FEED_URL), FEED_NOW, 48)
+    assert len(stories) == 1
+    assert stories[0]["source_urls"] == []
+    assert stories[0]["post_text"] == LONG_TEXT.strip()
+
+
+def test_feed_stories_skips_a_short_reddit_text_post():
+    entry = feed_entry("Short question", "https://www.reddit.com/r/LocalLLaMA/comments/3/z/", 2, "<p>Which GPU?</p>")
+    assert discovery.feed_stories([entry], feed_config(REDDIT_FEED_URL), FEED_NOW, 48) == []
+
+
+def test_feed_stories_other_feed_reads_the_entry_link_and_keeps_long_text():
+    short_entry = feed_entry("Short", "https://example.com/a", 2, "<p>teaser</p>")
+    long_entry = feed_entry("Long", "https://example.com/b", 1, f"<p>{LONG_TEXT}</p>")
+    stories = discovery.feed_stories([short_entry, long_entry], feed_config(), FEED_NOW, 48)
+    assert stories[0]["title"] == "Long"
+    assert stories[0]["source_urls"] == ["https://example.com/b"]
+    assert stories[0]["post_text"] == LONG_TEXT.strip()
+    assert stories[1]["title"] == "Short"
+    assert stories[1]["source_urls"] == ["https://example.com/a"]
+    assert stories[1]["post_text"] is None
+
+
+@pytest.mark.parametrize("ai_only, expected_count", [(True, 0), (False, 1)])
+def test_feed_stories_ai_only_drops_off_topic_entries(ai_only, expected_count):
+    entry = feed_entry("A faster SQLite backup tool", "https://example.com/sqlite", 2, "<p>Backups got faster.</p>")
+    stories = discovery.feed_stories([entry], feed_config(ai_only=ai_only), FEED_NOW, 48)
+    assert len(stories) == expected_count
+
+
+def test_feed_stories_counts_an_arxiv_link_as_ai():
+    entry = feed_entry(
+        "A faster SQLite backup tool", "https://www.reddit.com/r/x/comments/4/w/", 2,
+        '<a href="https://arxiv.org/abs/2610.08077">[link]</a>',
+    )
+    stories = discovery.feed_stories([entry], feed_config(REDDIT_FEED_URL, ai_only=True), FEED_NOW, 48)
+    assert len(stories) == 1
+
+
+def test_feed_stories_skips_undated_entries():
+    entry = feed_entry("Undated", "https://example.com/u", None)
+    assert discovery.feed_stories([entry], feed_config(), FEED_NOW, 48) == []
+
+
+def test_feed_stories_skips_entries_outside_the_window():
+    old_entry = feed_entry("Old", "https://example.com/old", 49)
+    fresh_entry = feed_entry("Fresh", "https://example.com/fresh", 47)
+    stories = discovery.feed_stories([old_entry, fresh_entry], feed_config(), FEED_NOW, 48)
+    assert len(stories) == 1
+    assert stories[0]["title"] == "Fresh"
+
+
+def test_feed_stories_keeps_the_newest_up_to_max():
+    entries = [
+        feed_entry("Third", "https://example.com/3", 30),
+        feed_entry("First", "https://example.com/1", 1),
+        feed_entry("Second", "https://example.com/2", 10),
+    ]
+    stories = discovery.feed_stories(entries, feed_config(max_stories=2), FEED_NOW, 48)
+    titles = []
+    for story in stories:
+        titles.append(story["title"])
+    assert titles == ["First", "Second"]

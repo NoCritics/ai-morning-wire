@@ -9,6 +9,7 @@ import html
 import re
 from datetime import datetime, timedelta, timezone
 
+from ainews import feed as feed_module
 from ainews import sources, urls
 
 HACKER_NEWS = "Hacker News"
@@ -43,12 +44,16 @@ AI_DOMAINS = (
 )
 
 
+def mentions_ai(text):
+    return AI_TERMS.search(text) is not None
+
+
 def is_ai_story(title, url):
     host = urls.host_of(url)
     for domain in AI_DOMAINS:
         if host == domain or host.endswith("." + domain):
             return True
-    return AI_TERMS.search(title) is not None
+    return mentions_ai(title)
 
 
 def hacker_news_search_url(now, since_hours):
@@ -237,5 +242,51 @@ def telegram_stories(posts, now, since_hours, max_stories=TELEGRAM_MAX_STORIES_P
             "note": f"@{post['channel']}",
         })
         if len(stories) == max_stories:
+            break
+    return stories
+
+
+def feed_stories(entries, feed, now, since_hours):
+    """Stories from one user feed's entries, newest first, at most feed["max"] that pass every filter."""
+    oldest = now - timedelta(hours=since_hours)
+    recent_entries = []
+    for entry in entries:
+        if entry["published"] is not None and entry["published"] >= oldest:
+            recent_entries.append(entry)
+    newest_first = sorted(recent_entries, key=lambda entry: entry["published"], reverse=True)
+    reddit = feed_module.is_reddit(feed["url"])
+    stories = []
+    for entry in newest_first:
+        plain_text = sources.html_to_text(entry["text_html"])
+        long_enough = len(plain_text) >= sources.MIN_PAGE_TEXT_CHARS
+        outside_link = None
+        if reddit:
+            outside_link = feed_module.reddit_outside_link(entry["text_html"])
+            if outside_link is not None and feed_module.is_reddit(outside_link):
+                outside_link = None
+        if outside_link is not None:
+            source_urls = [outside_link]
+            post_text = None
+        elif reddit:
+            if not long_enough:
+                continue
+            source_urls = []
+            post_text = plain_text
+        else:
+            source_urls = [entry["url"]]
+            post_text = plain_text if long_enough else None
+        ai_check_url = outside_link if outside_link is not None else entry["url"]
+        if feed["ai_only"] and not is_ai_story(entry["title"] + "\n" + plain_text, ai_check_url):
+            continue
+        stories.append({
+            "url": entry["url"],
+            "slug": f"{feed['name']} {entry['title']}",
+            "title": entry["title"],
+            "published": entry["published"],
+            "source_urls": source_urls,
+            "via": feed["name"],
+            "post_text": post_text,
+        })
+        if len(stories) == feed["max"]:
             break
     return stories
