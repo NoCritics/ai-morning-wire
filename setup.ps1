@@ -8,7 +8,7 @@
 # only an interactive yes does: a hand-tuned file is never overwritten by a flag. The first run is not optional: it runs
 # right after registration, because the folder's allow rules stay off until its trust prompt is accepted once.
 # -DryRun prints every check, file and command instead of running it and changes nothing on disk or in Task Scheduler.
-# Your own RSS/Atom feeds (feeds.toml) are asked about on every run, after config.toml; -Yes and -DryRun only list them.
+# Your own RSS/Atom feeds (feeds.toml) are asked about on every run, after config.toml; -Yes, -DryRun and -Defaults only list them.
 param(
     [string]$TaskName = '',
     [string]$Time = '',
@@ -642,13 +642,16 @@ if ($WriteConfig) {
 
 Write-Step 'Your own feeds'
 $FeedArguments = @('-X', 'utf8', (Join-Path $ProjectRoot 'feeds.py'), 'setup')
-if ($Yes -or $DryRun) {
+if ($Yes -or $DryRun -or $Defaults) {
     $FeedArguments += '--list-only'
 }
 # Not captured: the feed questions need the console.
 & $PythonPath @FeedArguments
-if ($LASTEXITCODE -ne 0) {
+$FeedExitCode = $LASTEXITCODE
+if ($FeedExitCode -eq 3) {
     Stop-Setup 'feeds.toml does not load (see above). Fix: correct it, or delete it and run setup again.'
+} elseif ($FeedExitCode -ne 0) {
+    Stop-Setup 'the feed step failed unexpectedly (see above).'
 }
 
 Write-Step '.claude\settings.local.json (permissions for the unattended morning session)'

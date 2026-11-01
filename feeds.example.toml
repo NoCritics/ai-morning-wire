@@ -1,4 +1,5 @@
 # Your own RSS and Atom feeds for AI Morning Wire. setup.ps1 manages this file, and editing it by hand is fine.
+# Setup rewrites feeds.toml whole when you add or remove feeds there, so comments added by hand are not kept.
 # Copy this file to feeds.toml (which stays out of git). Without a feeds.toml, no feeds are added.
 # Each [[feed]] block is one feed. Give the feed address, not the web page.
 
