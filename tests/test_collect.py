@@ -1013,3 +1013,45 @@ def test_feed_source_stories_notes_a_feed_that_is_not_xml():
     assert len(notes) == 1
     assert notes[0].startswith("Lab Blog feed unreadable: ")
     assert list(failures) == ["Lab Blog"]
+
+
+def test_collect_notes_a_feed_that_fails_unexpectedly_and_keeps_collecting(tmp_path, monkeypatch):
+    broken_feed = user_feed("Broken Blog", "https://broken.example.com/feed.xml")
+    lab_feed = user_feed("Lab Blog", "https://lab.example.com/feed.xml")
+    pages = {
+        broken_feed["url"]: rss_feed([("Broken LLM post", "https://broken.example.com/posts/1", FEED_PUBLISHED, "Teaser.")]),
+        lab_feed["url"]: rss_feed([("New LLM released", "https://lab.example.com/posts/new-llm", FEED_PUBLISHED, "Teaser.")]),
+    }
+    real_feed_stories = collect.discovery.feed_stories
+
+    def feed_stories_failing_for_the_broken_blog(entries, feed_settings, now, since_hours):
+        if feed_settings["name"] == "Broken Blog":
+            raise RuntimeError("odd feed content")
+        return real_feed_stories(entries, feed_settings, now, since_hours)
+
+    def fetch_with_feeds(url):
+        return pages.get(url) or fetch_everything(url)
+
+    monkeypatch.setattr(collect.discovery, "feed_stories", feed_stories_failing_for_the_broken_blog)
+    records, notes = collect.collect(tmp_path, RUN_DATE, NOW, 48, fetch_with_feeds, read_source, settings=config.DEFAULTS,
+                                     feeds=[broken_feed, lab_feed], sleep=RecordingSleep())
+    assert notes == ["Broken Blog feed unreadable: unexpected error: RuntimeError: odd feed content"]
+    vias = []
+    for record in records:
+        vias.append(record["via"])
+    assert vias == ["Hacker News", "Hacker News", "Hugging Face Daily Papers", "Lab Blog"]
+
+
+def test_feed_source_stories_records_an_unexpected_error_as_a_failure(monkeypatch):
+    def raising_feed_stories(entries, feed_settings, now, since_hours):
+        raise RuntimeError("odd feed content")
+
+    monkeypatch.setattr(collect.discovery, "feed_stories", raising_feed_stories)
+    lab_feed = user_feed("Lab Blog", "https://lab.example.com/feed.xml")
+    story_xml = rss_feed([("LLM post", "https://lab.example.com/p", FEED_PUBLISHED, "Teaser.")])
+    notes = []
+    failures = {}
+    stories = collect.feed_source_stories({lab_feed["url"]: story_xml}.__getitem__, [lab_feed], NOW, 48, RecordingSleep(), notes, failures)
+    assert stories == []
+    assert notes == ["Lab Blog feed unreadable: unexpected error: RuntimeError: odd feed content"]
+    assert failures == {"Lab Blog": "unexpected error: RuntimeError: odd feed content"}

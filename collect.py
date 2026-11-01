@@ -156,7 +156,8 @@ def extra_stories(fetch_page, now, since_hours, run_date, settings, notes, failu
 
 def feed_source_stories(fetch_page, feeds, now, since_hours, sleep, notes, failures):
     """The recent stories of each feed in feeds.toml, fetched one at a time. A feed that cannot be fetched or
-    parsed is noted and left in failures (name -> error); one with no dated entries is only noted."""
+    parsed, or fails in any unexpected way, is noted and left in failures (name -> error), and the other feeds are
+    still read; one with no dated entries is only noted."""
     found = []
     reddit_requested = False
     for user_feed in feeds:
@@ -164,20 +165,22 @@ def feed_source_stories(fetch_page, feeds, now, since_hours, sleep, notes, failu
         if feed.is_reddit(user_feed["url"]):
             reddit_requested = True  # even when this request fails, the next one to Reddit waits
         try:
-            feed_title, entries = feed.parse_entries(feed.fetch_feed_xml(fetch_page, user_feed["url"], sleep, after_another_reddit_request))
+            entries = feed.parse_entries(feed.fetch_feed_xml(fetch_page, user_feed["url"], sleep, after_another_reddit_request))[1]
+            has_dated_entry = False
+            for entry in entries:
+                if entry["published"] is not None:
+                    has_dated_entry = True
+                    break
+            if not has_dated_entry:
+                notes.append(f"{user_feed['name']} feed has no dated entries")
+                continue
+            found.extend(discovery.feed_stories(entries, user_feed, now, since_hours))
         except (sources.SourceError, ElementTree.ParseError) as error:
             notes.append(f"{user_feed['name']} feed unreadable: {error}")
             failures[user_feed["name"]] = str(error)
-            continue
-        has_dated_entry = False
-        for entry in entries:
-            if entry["published"] is not None:
-                has_dated_entry = True
-                break
-        if not has_dated_entry:
-            notes.append(f"{user_feed['name']} feed has no dated entries")
-            continue
-        found.extend(discovery.feed_stories(entries, user_feed, now, since_hours))
+        except Exception as error:  # one odd feed must not stop the morning run
+            notes.append(f"{user_feed['name']} feed unreadable: {unexpected_error_text(error)}")
+            failures[user_feed["name"]] = unexpected_error_text(error)
     return found
 
 
