@@ -1,5 +1,7 @@
+import html
 import json
 from datetime import date, datetime, timedelta, timezone
+from email.utils import format_datetime
 
 import pytest
 
@@ -619,7 +621,9 @@ def test_pick_round_robin_drops_an_alphasignal_story_whose_page_an_earlier_pick_
     first_alphasignal = ({"via": "AlphaSignal", "headline": "First"}, [], {"example.com/other"})
     second_alphasignal = ({"via": "AlphaSignal", "headline": "Second"}, [], {"example.com/shared"})
     hacker_news = ({"via": "Hacker News", "headline": "Shared on HN"}, [], {"example.com/shared"})
-    picked, duplicates = collect.pick_round_robin([first_alphasignal, second_alphasignal, hacker_news], 5, set())
+    picked, duplicates = collect.pick_round_robin(
+        [first_alphasignal, second_alphasignal, hacker_news], 5, set(), source_names=["AlphaSignal", "Hacker News"],
+    )
     assert picked == [first_alphasignal, hacker_news]
     assert duplicates == [second_alphasignal]
 
@@ -666,3 +670,346 @@ def test_collect_gives_an_alphasignal_link_without_a_path_a_slug_from_its_title(
     for record in records:
         slugs.append(record["slug"])
     assert slugs == ["pathless-story"]
+
+
+FEED_PUBLISHED = NOW - timedelta(hours=1)
+LONG_LLM_TEXT = "We trained a new LLM on our own cluster and wrote down everything we learned along the way. " * 4
+
+
+def rss_feed(items):
+    """An RSS 2.0 feed; items are (title, link, published, description html)."""
+    blocks = []
+    for title, link, published, description_html in items:
+        blocks.append(
+            f"<item><title>{html.escape(title)}</title><link>{html.escape(link)}</link>"
+            f"<pubDate>{format_datetime(published, usegmt=True)}</pubDate>"
+            f"<description>{html.escape(description_html)}</description></item>"
+        )
+    return '<?xml version="1.0"?><rss version="2.0"><channel><title>A feed</title>' + "".join(blocks) + "</channel></rss>"
+
+
+def reddit_feed(entries):
+    """A Reddit-style Atom feed; entries are (title, link, published, content html)."""
+    blocks = []
+    for title, link, published, content_html in entries:
+        blocks.append(
+            f'<entry><title>{html.escape(title)}</title><link href="{html.escape(link)}"/>'
+            f"<published>{published.isoformat()}</published>"
+            f'<content type="html">{html.escape(content_html)}</content></entry>'
+        )
+    return '<?xml version="1.0"?><feed xmlns="http://www.w3.org/2005/Atom"><title>A subreddit</title>' + "".join(blocks) + "</feed>"
+
+
+def user_feed(name, url):
+    return {"name": name, "url": url, "ai_only": True, "max": 5}
+
+
+def feeds_only_settings():
+    settings = dict(config.DEFAULTS)
+    settings["hacker_news"] = False
+    settings["daily_papers"] = False
+    return settings
+
+
+def reddit_text_post_content(post_link):
+    return f'<div><p>{LONG_LLM_TEXT}</p></div> submitted by <a href="https://www.reddit.com/user/someone">/u/someone</a> <a href="{post_link}">[link]</a>'
+
+
+class RecordingSleep:
+    def __init__(self):
+        self.calls = []
+
+    def __call__(self, seconds):
+        self.calls.append(seconds)
+
+
+def test_collect_without_feeds_is_unchanged(tmp_path):
+    requested = []
+
+    def recording_fetch(url):
+        requested.append(url)
+        return fetch_everything(url)
+
+    sleep = RecordingSleep()
+    records, notes = collect.collect(tmp_path, RUN_DATE, NOW, 48, recording_fetch, read_source, settings=config.DEFAULTS, sleep=sleep)
+    assert records == [
+        {"slug": "hn-77-kolibri-2-llm-released", "story_url": "https://news.ycombinator.com/item?id=77", "via": "Hacker News",
+         "headline": "Kolibri-2 LLM released", "published": "2026-10-04",
+         "sources": [{"url": "https://github.com/lab/kolibri", "kind": "github",
+                      "file": "work/2026-10-05/sources/hn-77-kolibri-2-llm-released/1-huggingface.txt", "error": None}],
+         "note": "240 points"},
+        {"slug": "hn-78-lab-model-card-discussion", "story_url": "https://news.ycombinator.com/item?id=78", "via": "Hacker News",
+         "headline": "Lab model card discussion", "published": "2026-10-04",
+         "sources": [{"url": "https://huggingface.co/lab/model", "kind": "huggingface",
+                      "file": "work/2026-10-05/sources/hn-78-lab-model-card-discussion/1-huggingface.txt", "error": None}],
+         "note": "180 points"},
+        {"slug": "paper-2610-08077-self-retrospection-distillation", "story_url": "https://huggingface.co/papers/2610.08077",
+         "via": "Hugging Face Daily Papers", "headline": "Self-Retrospection Distillation", "published": "2026-10-03",
+         "sources": [{"url": "https://arxiv.org/abs/2610.08077", "kind": "arxiv",
+                      "file": "work/2026-10-05/sources/paper-2610-08077-self-retrospection-distillation/1-huggingface.txt", "error": None}],
+         "note": "126 upvotes"},
+    ]
+    assert notes == []
+    assert len(requested) == 2
+    assert requested[0].startswith("https://hn.algolia.com/")
+    assert requested[1] == "https://huggingface.co/api/daily_papers?date=2026-10-04"
+    assert sleep.calls == []
+    assert json.loads((tmp_path / "work" / "2026-10-05" / "stories.json").read_text(encoding="utf-8")) == records
+
+
+def test_collect_adds_a_feed_story_and_reads_its_link(tmp_path):
+    lab_feed = user_feed("Lab Blog", "https://lab.example.com/feed.xml")
+    pages = {lab_feed["url"]: rss_feed([("New LLM released", "https://lab.example.com/posts/new-llm", FEED_PUBLISHED, "Short teaser.")])}
+
+    def fetch_with_feed(url):
+        return pages.get(url) or fetch_everything(url)
+
+    records, notes = collect.collect(tmp_path, RUN_DATE, NOW, 48, fetch_with_feed, read_source, settings=config.DEFAULTS,
+                                     feeds=[lab_feed], sleep=RecordingSleep())
+    vias = []
+    for record in records:
+        vias.append(record["via"])
+    assert vias == ["Hacker News", "Hacker News", "Hugging Face Daily Papers", "Lab Blog"]
+    feed_record = records[3]
+    assert feed_record["slug"] == "lab-blog-new-llm-released"
+    assert feed_record["story_url"] == "https://lab.example.com/posts/new-llm"
+    assert feed_record["headline"] == "New LLM released"
+    assert feed_record["sources"] == [{
+        "url": "https://lab.example.com/posts/new-llm",
+        "kind": "web",
+        "file": "work/2026-10-05/sources/lab-blog-new-llm-released/1-huggingface.txt",
+        "error": None,
+    }]
+    assert notes == []
+
+
+def test_collect_saves_a_text_post_as_a_post_source(tmp_path):
+    post_link = "https://www.reddit.com/r/x/comments/abc/our_llm_training_notes/"
+    subreddit = user_feed("r/x", "https://www.reddit.com/r/x/.rss")
+    pages = {subreddit["url"]: reddit_feed([("Our LLM training notes", post_link, FEED_PUBLISHED, reddit_text_post_content(post_link))])}
+    read_urls = []
+
+    def recording_reader(url):
+        read_urls.append(url)
+        return read_source(url)
+
+    records, notes = collect.collect(tmp_path, RUN_DATE, NOW, 48, pages.__getitem__, recording_reader, settings=feeds_only_settings(),
+                                     feeds=[subreddit], sleep=RecordingSleep())
+    assert len(records) == 1
+    record = records[0]
+    assert record["via"] == "r/x"
+    assert record["story_url"] == post_link
+    assert record["sources"][0]["kind"] == "post"
+    assert record["sources"] == [{
+        "url": post_link,
+        "kind": "post",
+        "file": f"work/2026-10-05/sources/{record['slug']}/1-post.txt",
+        "error": None,
+    }]
+    saved_text = (tmp_path / "work" / "2026-10-05" / "sources" / record["slug"] / "1-post.txt").read_text(encoding="utf-8")
+    assert saved_text.startswith("URL: https://www.reddit.com/r/x/comments/abc/")
+    assert "We trained a new LLM on our own cluster" in saved_text
+    assert read_urls == []
+    stories_text = (tmp_path / "work" / "2026-10-05" / "stories.json").read_text(encoding="utf-8")
+    assert "We trained a new LLM" not in stories_text
+    assert "post_text" not in stories_text
+
+
+def test_save_sources_numbers_the_post_after_the_links(tmp_path):
+    work_dir = tmp_path / "work" / "2026-10-05"
+    record = {"slug": "story", "story_url": "https://blog.example.com/entry", "sources": []}
+    collect.save_sources(tmp_path, work_dir, record, ["https://huggingface.co/lab/model", "https://blog.example.com/post"], read_source,
+                         post_text="The post's own text.")
+    assert record["sources"][2] == {
+        "url": "https://blog.example.com/entry",
+        "kind": "post",
+        "file": "work/2026-10-05/sources/story/3-post.txt",
+        "error": None,
+    }
+    saved_text = (work_dir / "sources" / "story" / "3-post.txt").read_text(encoding="utf-8")
+    assert saved_text == "URL: https://blog.example.com/entry\n\nThe post's own text.\n"
+
+
+def two_blog_pages(first_feed, second_feed):
+    pages = {}
+    for blog_feed in (first_feed, second_feed):
+        host = blog_feed["url"].split("/")[2]
+        items = []
+        for number in range(3):
+            items.append((f"LLM post {number}", f"https://{host}/posts/{number}", FEED_PUBLISHED - timedelta(minutes=number), "Teaser."))
+        pages[blog_feed["url"]] = rss_feed(items)
+    return pages
+
+
+def test_collect_round_robin_takes_one_story_per_feed_in_turn(tmp_path):
+    first_feed = user_feed("First Blog", "https://first.example.com/feed.xml")
+    second_feed = user_feed("Second Blog", "https://second.example.com/feed.xml")
+    settings = feeds_only_settings()
+    settings["max_stories_per_day"] = 3
+    records, notes = collect.collect(tmp_path, RUN_DATE, NOW, 48, two_blog_pages(first_feed, second_feed).__getitem__, read_source,
+                                     settings=settings, feeds=[first_feed, second_feed], sleep=RecordingSleep())
+    found = []
+    for record in records:
+        found.append(record["story_url"])
+    assert found == [
+        "https://first.example.com/posts/0",
+        "https://first.example.com/posts/1",
+        "https://second.example.com/posts/0",
+    ]
+
+
+def test_pick_round_robin_takes_the_sources_in_the_given_order():
+    built_in = ({"via": "Hacker News", "headline": "HN"}, [], {"example.com/hn"})
+    first_feed_story = ({"via": "Feed A", "headline": "A"}, [], {"example.com/a"})
+    second_feed_story = ({"via": "Feed B", "headline": "B"}, [], {"example.com/b"})
+    picked, duplicates = collect.pick_round_robin(
+        [built_in, first_feed_story, second_feed_story], 2, set(), source_names=["Hacker News", "Feed B", "Feed A"],
+    )
+    assert picked == [built_in, second_feed_story]
+    assert duplicates == []
+
+
+def test_collect_drops_a_link_two_feeds_share(tmp_path):
+    first_feed = user_feed("First Blog", "https://first.example.com/feed.xml")
+    second_feed = user_feed("Second Blog", "https://second.example.com/feed.xml")
+    shared_link = "https://lab.example.com/posts/shared-llm"
+    pages = {
+        first_feed["url"]: rss_feed([("Shared LLM news", shared_link, FEED_PUBLISHED, "Teaser.")]),
+        second_feed["url"]: rss_feed([("Shared LLM news again", shared_link, FEED_PUBLISHED, "Teaser.")]),
+    }
+    records, notes = collect.collect(tmp_path, RUN_DATE, NOW, 48, pages.__getitem__, read_source, settings=feeds_only_settings(),
+                                     feeds=[first_feed, second_feed], sleep=RecordingSleep())
+    assert len(records) == 1
+    assert records[0]["via"] == "First Blog"
+    assert notes == ["Second Blog story already covered: Shared LLM news again"]
+
+
+def test_collect_skips_a_feed_story_already_seen(tmp_path):
+    lab_feed = user_feed("Lab Blog", "https://lab.example.com/feed.xml")
+    pages = {lab_feed["url"]: rss_feed([("New LLM released", "https://lab.example.com/posts/new-llm", FEED_PUBLISHED, "Teaser.")])}
+    store.write_json_atomic(tmp_path / "data" / "seen.json", {"https://lab.example.com/posts/new-llm": "2026-10-04"})
+    records, notes = collect.collect(tmp_path, RUN_DATE, NOW, 48, pages.__getitem__, read_source, settings=feeds_only_settings(),
+                                     feeds=[lab_feed], sleep=RecordingSleep())
+    assert records == []
+
+
+def test_collect_skips_a_subreddit_reddit_keeps_refusing(tmp_path):
+    first_subreddit = user_feed("r/a", "https://www.reddit.com/r/a/.rss")
+    second_subreddit = user_feed("r/b", "https://www.reddit.com/r/b/.rss")
+    post_link = "https://www.reddit.com/r/b/comments/def/llm_notes/"
+    pages = {second_subreddit["url"]: reddit_feed([("LLM notes", post_link, FEED_PUBLISHED, reddit_text_post_content(post_link))])}
+    requested = []
+
+    def refusing_first_subreddit(url):
+        requested.append(url)
+        if url == first_subreddit["url"]:
+            raise sources.SourceError("HTTP 429 from www.reddit.com", status=429)
+        return pages[url]
+
+    sleep = RecordingSleep()
+    records, notes = collect.collect(tmp_path, RUN_DATE, NOW, 48, refusing_first_subreddit, read_source, settings=feeds_only_settings(),
+                                     feeds=[first_subreddit, second_subreddit], sleep=sleep)
+    assert notes == ["r/a feed unreadable: HTTP 429 from www.reddit.com"]
+    assert len(records) == 1
+    assert records[0]["via"] == "r/b"
+    assert sleep.calls == [30, 5]
+    assert requested == [first_subreddit["url"], first_subreddit["url"], second_subreddit["url"]]
+
+
+def unreachable_page(url):
+    raise sources.SourceError("HTTP 503")
+
+
+def test_collect_with_only_feeds_and_every_feed_unreadable_raises(tmp_path):
+    feeds = [user_feed("First Blog", "https://first.example.com/feed.xml"), user_feed("Second Blog", "https://second.example.com/feed.xml")]
+    with pytest.raises(collect.EverySourceUnreadable) as raised:
+        collect.collect(tmp_path, RUN_DATE, NOW, 48, unreachable_page, read_source, settings=feeds_only_settings(), feeds=feeds,
+                        sleep=RecordingSleep())
+    assert str(raised.value) == "First Blog: HTTP 503; Second Blog: HTTP 503"
+
+
+def test_collect_with_every_built_in_and_feed_unreadable_raises(tmp_path):
+    feeds = [user_feed("Lab Blog", "https://lab.example.com/feed.xml")]
+    with pytest.raises(collect.EverySourceUnreadable) as raised:
+        collect.collect(tmp_path, RUN_DATE, NOW, 48, unreachable_page, read_source, settings=config.DEFAULTS, feeds=feeds,
+                        sleep=RecordingSleep())
+    assert str(raised.value) == "Hacker News: HTTP 503; Hugging Face Daily Papers: HTTP 503; Lab Blog: HTTP 503"
+
+
+def test_collect_with_a_working_feed_does_not_raise_when_the_built_ins_are_down(tmp_path):
+    lab_feed = user_feed("Lab Blog", "https://lab.example.com/feed.xml")
+    pages = {lab_feed["url"]: rss_feed([("New LLM released", "https://lab.example.com/posts/new-llm", FEED_PUBLISHED, "Teaser.")])}
+
+    def only_the_feed(url):
+        if url not in pages:
+            raise sources.SourceError("HTTP 503")
+        return pages[url]
+
+    records, notes = collect.collect(tmp_path, RUN_DATE, NOW, 48, only_the_feed, read_source, settings=config.DEFAULTS,
+                                     feeds=[lab_feed], sleep=RecordingSleep())
+    assert len(records) == 1
+    assert "Hacker News unreadable: HTTP 503" in notes
+
+
+def test_collect_with_only_feeds_is_a_valid_setup(tmp_path):
+    lab_feed = user_feed("Lab Blog", "https://lab.example.com/feed.xml")
+    pages = {lab_feed["url"]: rss_feed([("New LLM released", "https://lab.example.com/posts/new-llm", FEED_PUBLISHED, "Teaser.")])}
+    records, notes = collect.collect(tmp_path, RUN_DATE, NOW, 48, pages.__getitem__, read_source, settings=feeds_only_settings(),
+                                     feeds=[lab_feed], sleep=RecordingSleep())
+    assert len(records) == 1
+    assert records[0]["via"] == "Lab Blog"
+
+
+def test_collect_reads_feeds_toml_when_no_feeds_are_passed(tmp_path):
+    (tmp_path / "feeds.toml").write_text('[[feed]]\nname = "Lab Blog"\nurl = "https://lab.example.com/feed.xml"\n', encoding="utf-8")
+    pages = {"https://lab.example.com/feed.xml": rss_feed([("New LLM released", "https://lab.example.com/posts/new-llm", FEED_PUBLISHED, "Teaser.")])}
+    records, notes = collect.collect(tmp_path, RUN_DATE, NOW, 48, pages.__getitem__, read_source, settings=feeds_only_settings(),
+                                     sleep=RecordingSleep())
+    assert len(records) == 1
+    assert records[0]["via"] == "Lab Blog"
+
+
+def test_collect_main_returns_3_when_feeds_toml_is_bad(tmp_path, monkeypatch, capsys):
+    def unreachable(url, headers=None, timeout=30):
+        raise sources.SourceError("could not reach the site: timed out")
+
+    (tmp_path / "feeds.toml").write_text('[[feed]]\nname = "Hacker News"\nurl = "https://lab.example.com/feed.xml"\n', encoding="utf-8")
+    monkeypatch.setattr(sources, "http_get", unreachable)
+    monkeypatch.setattr("sys.argv", ["collect.py", "--root", str(tmp_path), "--date", "2026-10-05"])
+    assert collect.main() == 3
+    assert "collect failed: config: feeds.toml: feed 1: 'Hacker News' is a built-in source name" in capsys.readouterr().err
+    assert "collect failed: config: feeds.toml" in (tmp_path / "data" / "runs.log").read_text(encoding="utf-8")
+
+
+def test_feed_source_stories_notes_a_feed_without_dated_entries():
+    lab_feed = user_feed("Lab Blog", "https://lab.example.com/feed.xml")
+    undated_feed = '<?xml version="1.0"?><rss version="2.0"><channel><item><title>LLM post</title><link>https://lab.example.com/p</link></item></channel></rss>'
+    notes = []
+    failures = {}
+    stories = collect.feed_source_stories({lab_feed["url"]: undated_feed}.__getitem__, [lab_feed], NOW, 48, RecordingSleep(), notes, failures)
+    assert stories == []
+    assert notes == ["Lab Blog feed has no dated entries"]
+    assert failures == {}
+
+
+def test_feed_source_stories_does_not_note_a_feed_whose_entries_are_all_old():
+    lab_feed = user_feed("Lab Blog", "https://lab.example.com/feed.xml")
+    old_feed = rss_feed([("LLM post", "https://lab.example.com/p", NOW - timedelta(hours=100), "Teaser.")])
+    notes = []
+    failures = {}
+    stories = collect.feed_source_stories({lab_feed["url"]: old_feed}.__getitem__, [lab_feed], NOW, 48, RecordingSleep(), notes, failures)
+    assert stories == []
+    assert notes == []
+    assert failures == {}
+
+
+def test_feed_source_stories_notes_a_feed_that_is_not_xml():
+    lab_feed = user_feed("Lab Blog", "https://lab.example.com/feed.xml")
+    notes = []
+    failures = {}
+    stories = collect.feed_source_stories({lab_feed["url"]: "<html><body>Not a feed"}.__getitem__, [lab_feed], NOW, 48, RecordingSleep(),
+                                          notes, failures)
+    assert stories == []
+    assert len(notes) == 1
+    assert notes[0].startswith("Lab Blog feed unreadable: ")
+    assert list(failures) == ["Lab Blog"]

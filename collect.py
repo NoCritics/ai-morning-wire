@@ -3,16 +3,17 @@
 Usage: python collect.py [--root DIR] [--date YYYY-MM-DD] [--since-hours 48]
 Stories come from the sources config.toml turns on: AlphaSignal (its articles' citations), AI stories on
 Hacker News, the most upvoted Hugging Face Daily Papers and AI posts of the configured Telegram channels
-that link outside Telegram. A story whose source page is already cited, today or in an earlier digest, is
-dropped as a duplicate; site front pages never count. max_stories_per_day caps the rest, taking one story
-from each source in turn.
+that link outside Telegram, plus the recent entries of each feed in feeds.toml. A story whose source page is
+already cited, today or in an earlier digest, is dropped as a duplicate; site front pages never count.
+max_stories_per_day caps the rest, taking one story from each source (every feed is its own source) in turn.
 Writes work/<date>/stories.json and work/<date>/sources/<story>/<n>-<kind>.txt.
-Exit code 2 means every enabled source was unreadable, 3 a bad config.toml; one source failing is only noted.
+Exit code 2 means every enabled source was unreadable, 3 a bad config.toml or feeds.toml; one source failing is only noted.
 """
 import argparse
 import json
 import shutil
 import sys
+import time
 import xml.etree.ElementTree as ElementTree
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -23,7 +24,7 @@ MAX_SOURCES_PER_STORY = 5
 ALPHASIGNAL = "AlphaSignal"
 MAX_SLUG_LENGTH = 80
 UNREADABLE_PAGE_ERRORS = (sources.SourceError, json.JSONDecodeError, KeyError, TypeError, ValueError)
-SOURCE_SETTING_KEYS = {  # in the order the daily cap takes stories
+BUILT_IN_SOURCES = {  # source name -> setting key, in the order the daily cap takes stories; feeds come after them
     ALPHASIGNAL: "alphasignal",
     discovery.HACKER_NEWS: "hacker_news",
     discovery.DAILY_PAPERS: "daily_papers",
@@ -69,7 +70,8 @@ def unexpected_error_text(error):
     return f"unexpected error: {type(error).__name__}: {error}"
 
 
-def save_sources(root, work_dir, record, source_urls, read_source):
+def save_sources(root, work_dir, record, source_urls, read_source, post_text=None):
+    """Reads and saves each source URL as <n>-<kind>.txt, then the story's own text, when given, as <n>-post.txt."""
     story_dir = work_dir / "sources" / record["slug"]
     if story_dir.resolve().parent != (work_dir / "sources").resolve():
         raise ValueError(f"slug {record['slug']!r} does not name a folder inside {work_dir / 'sources'}")
@@ -87,6 +89,10 @@ def save_sources(root, work_dir, record, source_urls, read_source):
         except Exception as error:
             source_record["error"] = unexpected_error_text(error)
         record["sources"].append(source_record)
+    if post_text is not None:
+        post_path = story_dir / f"{len(source_urls[:MAX_SOURCES_PER_STORY]) + 1}-post.txt"
+        store.write_text_atomic(post_path, sources.format_source_file(record["story_url"], sources.truncate(post_text)))
+        record["sources"].append({"url": record["story_url"], "kind": "post", "file": post_path.relative_to(root).as_posix(), "error": None})
 
 
 def published_source_urls(root):
@@ -148,6 +154,33 @@ def extra_stories(fetch_page, now, since_hours, run_date, settings, notes, failu
     return found
 
 
+def feed_source_stories(fetch_page, feeds, now, since_hours, sleep, notes, failures):
+    """The recent stories of each feed in feeds.toml, fetched one at a time. A feed that cannot be fetched or
+    parsed is noted and left in failures (name -> error); one with no dated entries is only noted."""
+    found = []
+    reddit_requested = False
+    for user_feed in feeds:
+        after_another_reddit_request = reddit_requested
+        if feed.is_reddit(user_feed["url"]):
+            reddit_requested = True  # even when this request fails, the next one to Reddit waits
+        try:
+            feed_title, entries = feed.parse_entries(feed.fetch_feed_xml(fetch_page, user_feed["url"], sleep, after_another_reddit_request))
+        except (sources.SourceError, ElementTree.ParseError) as error:
+            notes.append(f"{user_feed['name']} feed unreadable: {error}")
+            failures[user_feed["name"]] = str(error)
+            continue
+        has_dated_entry = False
+        for entry in entries:
+            if entry["published"] is not None:
+                has_dated_entry = True
+                break
+        if not has_dated_entry:
+            notes.append(f"{user_feed['name']} feed has no dated entries")
+            continue
+        found.extend(discovery.feed_stories(entries, user_feed, now, since_hours))
+    return found
+
+
 def telegram_channel_posts(fetch_page, channel, now, since_hours):
     """Preview pages of one channel, newest first, until the oldest post is outside the window.
 
@@ -173,9 +206,9 @@ def telegram_channel_posts(fetch_page, channel, now, since_hours):
     return posts
 
 
-def pick_round_robin(candidates, max_stories, claimed_keys, resolve_candidate=None):
+def pick_round_robin(candidates, max_stories, claimed_keys, source_names, resolve_candidate=None):
     """Up to max_stories of the (record, source_urls, source_keys) candidates, taking one from each source in turn
-    (SOURCE_SETTING_KEYS order), each source's own order kept.
+    (source_names order), each source's own order kept.
 
     A candidate whose source_keys are already in claimed_keys is a duplicate: it is skipped without using a slot. Picking a candidate claims its source_keys, so only stories that
     survive the cap can make another story a duplicate. A candidate whose source_keys are None is not resolved yet:
@@ -183,7 +216,7 @@ def pick_round_robin(candidates, max_stories, claimed_keys, resolve_candidate=No
     without using a slot. Returns (picked, duplicates), both in candidate order.
     """
     remaining_by_source = []
-    for via in SOURCE_SETTING_KEYS:
+    for via in source_names:
         remaining = []
         for index, candidate in enumerate(candidates):
             if candidate[0]["via"] == via:
@@ -222,19 +255,25 @@ def pick_round_robin(candidates, max_stories, claimed_keys, resolve_candidate=No
     return picked, duplicates
 
 
-def collect(root, run_date, now, since_hours, fetch_page=None, read_source=None, settings=None):
-    """Returns (records, notes). Raises config.ConfigError when no source is turned on and EverySourceUnreadable
-    when every source that is turned on failed outright."""
+def collect(root, run_date, now, since_hours, fetch_page=None, read_source=None, settings=None, feeds=None, sleep=None):
+    """Returns (records, notes). Raises config.ConfigError when no source (built-in or feed) is turned on or a
+    config file is bad, and EverySourceUnreadable when every source that is turned on failed outright."""
     if fetch_page is None:
         fetch_page = sources.http_get
     if read_source is None:
         read_source = sources.read_source
     if settings is None:
         settings = config.load_config(root)
+    if feeds is None:
+        feeds = config.load_feeds(root)
+    if sleep is None:
+        sleep = time.sleep
     enabled_sources = []
-    for source_name, setting_key in SOURCE_SETTING_KEYS.items():
+    for source_name, setting_key in BUILT_IN_SOURCES.items():
         if settings[setting_key]:
             enabled_sources.append(source_name)
+    for user_feed in feeds:
+        enabled_sources.append(user_feed["name"])
     if len(enabled_sources) == 0:
         raise config.ConfigError("no source is turned on in [sources]")
     work_dir = root / "work" / run_date.isoformat()
@@ -276,17 +315,25 @@ def collect(root, run_date, now, since_hours, fetch_page=None, read_source=None,
         return record, citation_urls, urls.specific_page_keys(citation_urls)
 
     extra_notes = []
-    for story in extra_stories(fetch_page, now, since_hours, run_date, settings, extra_notes, failures):
+    found_stories = extra_stories(fetch_page, now, since_hours, run_date, settings, extra_notes, failures)
+    found_stories.extend(feed_source_stories(fetch_page, feeds, now, since_hours, sleep, extra_notes, failures))
+    post_texts = {}  # slug -> a feed entry's own text, saved as a source file but never written to stories.json
+    for story in found_stories:
         if story["url"] in seen or story["published"] is None:
             continue
         record = new_record(story, unique_slug(story["slug"], used_slugs), story["via"])
-        candidates.append((record, story["source_urls"], urls.specific_page_keys(story["source_urls"])))
+        if story.get("post_text") is not None:
+            post_texts[record["slug"]] = story["post_text"]
+        key_urls = story["source_urls"]
+        if len(key_urls) == 0:  # a text post: the post itself is the page other stories must not repeat
+            key_urls = [story["url"]]
+        candidates.append((record, story["source_urls"], urls.specific_page_keys(key_urls)))
     if len(failures) == len(enabled_sources):
         error_texts = []
         for source_name in enabled_sources:
             error_texts.append(f"{source_name}: {failures[source_name]}")
         raise EverySourceUnreadable("; ".join(error_texts))
-    picked, duplicates = pick_round_robin(candidates, settings["max_stories_per_day"], published_keys, resolve_alphasignal_candidate)
+    picked, duplicates = pick_round_robin(candidates, settings["max_stories_per_day"], published_keys, enabled_sources, resolve_alphasignal_candidate)
     notes.extend(skip_notes)
     notes.extend(extra_notes)
     for record, source_urls, source_keys in duplicates:
@@ -294,7 +341,7 @@ def collect(root, run_date, now, since_hours, fetch_page=None, read_source=None,
     records = []
     for record, source_urls, source_keys in picked:
         records.append(record)
-        save_sources(root, work_dir, record, source_urls, read_source)
+        save_sources(root, work_dir, record, source_urls, read_source, post_texts.get(record["slug"]))
     store.write_json_atomic(work_dir / "stories.json", records)
     return records, notes
 

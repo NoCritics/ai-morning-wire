@@ -3,6 +3,7 @@ from pathlib import Path
 
 import pytest
 
+import collect
 from ainews import config
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -175,3 +176,7 @@ def test_load_feeds_rejects(tmp_path, feeds_text, message_fragment):
     with pytest.raises(config.ConfigError, match="feeds.toml") as error_info:
         config.load_feeds(tmp_path)
     assert message_fragment in str(error_info.value)
+
+
+def test_reserved_feed_names_match_the_built_in_sources():
+    assert set(config.RESERVED_FEED_NAMES) == set(collect.BUILT_IN_SOURCES)
