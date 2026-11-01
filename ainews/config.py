@@ -2,6 +2,8 @@
 import re
 import tomllib
 
+from ainews import urls
+
 DEFAULTS = {
     "time": "08:00",
     "hacker_news": True,
@@ -114,8 +116,8 @@ def check_feed(feed_table, number):
     if name in RESERVED_FEED_NAMES:
         raise ConfigError(f"{where}: '{name}' is a built-in source name, pick another")
     url = feed_table["url"]
-    if not url.startswith(("http://", "https://")):
-        raise ConfigError(f"{where}: 'url' must start with http:// or https://, not {url!r}")
+    if not urls.is_web_url(url):
+        raise ConfigError(f"{where}: 'url' must be an http:// or https:// link, not {url!r}")
     ai_only = feed_table.get("ai_only", True)
     if not isinstance(ai_only, bool):
         raise ConfigError(f"{where}: 'ai_only' must be true or false")
@@ -132,12 +134,20 @@ def load_feeds(root):
     if not path.exists():
         return []
     try:
-        with open(path, "rb") as feeds_file:
-            parsed = tomllib.load(feeds_file)
-    except (tomllib.TOMLDecodeError, UnicodeDecodeError) as error:
+        feeds_text = path.read_bytes().decode("utf-8")
+    except UnicodeDecodeError as error:
         raise ConfigError(f"feeds.toml is not valid TOML: {error}") from error
     except OSError as error:
         raise ConfigError(f"feeds.toml could not be read: {error}") from error
+    return feeds_from_text(feeds_text)
+
+
+def feeds_from_text(feeds_text):
+    """The feeds a feeds.toml text describes, checked the way load_feeds checks the file. Raises ConfigError."""
+    try:
+        parsed = tomllib.loads(feeds_text)
+    except tomllib.TOMLDecodeError as error:
+        raise ConfigError(f"feeds.toml is not valid TOML: {error}") from error
     for key in parsed:
         if key != "feed":
             raise ConfigError(f"feeds.toml: unknown key '{key}' at the top level")

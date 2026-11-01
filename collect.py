@@ -23,6 +23,7 @@ from ainews import config, discovery, feed, sources, store, urls
 MAX_SOURCES_PER_STORY = 5
 ALPHASIGNAL = "AlphaSignal"
 MAX_SLUG_LENGTH = 80
+REDDIT_MAX_WAIT_SECONDS = 60  # collect.py runs under a ~120 s tool timeout in the morning session
 UNREADABLE_PAGE_ERRORS = (sources.SourceError, json.JSONDecodeError, KeyError, TypeError, ValueError)
 BUILT_IN_SOURCES = {  # source name -> setting key, in the order the daily cap takes stories; feeds come after them
     ALPHASIGNAL: "alphasignal",
@@ -34,6 +35,10 @@ BUILT_IN_SOURCES = {  # source name -> setting key, in the order the daily cap t
 
 class EverySourceUnreadable(Exception):
     """Every source config.toml turns on failed outright. The message lists each source's error."""
+
+
+class RedditWaitLimitReached(Exception):
+    """The next pause for Reddit would take the run's Reddit waiting past REDDIT_MAX_WAIT_SECONDS."""
 
 
 def new_record(story, slug, via):
@@ -157,15 +162,27 @@ def extra_stories(fetch_page, now, since_hours, run_date, settings, notes, failu
 def feed_source_stories(fetch_page, feeds, now, since_hours, sleep, notes, failures):
     """The recent stories of each feed in feeds.toml, fetched one at a time. A feed that cannot be fetched or
     parsed, or fails in any unexpected way, is noted and left in failures (name -> error), and the other feeds are
-    still read; one with no dated entries is only noted."""
+    still read; one with no dated entries is only noted.
+
+    The pauses between Reddit requests and before a retry add up to at most REDDIT_MAX_WAIT_SECONDS per run, since
+    the morning run has a time limit: a Reddit feed whose next pause would go past it is skipped and only noted."""
     found = []
     reddit_requested = False
+    reddit_waited_seconds = 0
+
+    def sleep_within_the_reddit_budget(seconds):
+        nonlocal reddit_waited_seconds
+        if reddit_waited_seconds + seconds > REDDIT_MAX_WAIT_SECONDS:
+            raise RedditWaitLimitReached()
+        reddit_waited_seconds += seconds
+        sleep(seconds)
+
     for user_feed in feeds:
         after_another_reddit_request = reddit_requested
         if feed.is_reddit(user_feed["url"]):
             reddit_requested = True  # even when this request fails, the next one to Reddit waits
         try:
-            entries = feed.parse_entries(feed.fetch_feed_xml(fetch_page, user_feed["url"], sleep, after_another_reddit_request))[1]
+            entries = feed.parse_entries(feed.fetch_feed_xml(fetch_page, user_feed["url"], sleep_within_the_reddit_budget, after_another_reddit_request))[1]
             has_dated_entry = False
             for entry in entries:
                 if entry["published"] is not None:
@@ -175,6 +192,8 @@ def feed_source_stories(fetch_page, feeds, now, since_hours, sleep, notes, failu
                 notes.append(f"{user_feed['name']} feed has no dated entries")
                 continue
             found.extend(discovery.feed_stories(entries, user_feed, now, since_hours))
+        except RedditWaitLimitReached:
+            notes.append(f"{user_feed['name']} feed skipped: Reddit wait limit reached")
         except (sources.SourceError, ElementTree.ParseError) as error:
             notes.append(f"{user_feed['name']} feed unreadable: {error}")
             failures[user_feed["name"]] = str(error)
@@ -278,7 +297,7 @@ def collect(root, run_date, now, since_hours, fetch_page=None, read_source=None,
     for user_feed in feeds:
         enabled_sources.append(user_feed["name"])
     if len(enabled_sources) == 0:
-        raise config.ConfigError("no source is turned on in [sources]")
+        raise config.ConfigError("no source is turned on in [sources] and feeds.toml has no feeds")
     work_dir = root / "work" / run_date.isoformat()
     seen = store.load_seen(root / "data" / "seen.json")
     published_keys = published_source_urls(root)
@@ -340,7 +359,10 @@ def collect(root, run_date, now, since_hours, fetch_page=None, read_source=None,
     notes.extend(skip_notes)
     notes.extend(extra_notes)
     for record, source_urls, source_keys in duplicates:
-        notes.append(f"{record['via']} story already covered: {record['headline']}")
+        if record["via"] in BUILT_IN_SOURCES:
+            notes.append(f"{record['via']} story already covered: {record['headline']}")
+        else:  # a feed's headline is untrusted text, so the morning session's notes get its link instead
+            notes.append(f"{record['via']} story already covered: {record['story_url']}")
     records = []
     for record, source_urls, source_keys in picked:
         records.append(record)

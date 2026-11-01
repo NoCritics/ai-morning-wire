@@ -285,3 +285,49 @@ def test_feed_stories_keeps_the_newest_up_to_max():
     for story in stories:
         titles.append(story["title"])
     assert titles == ["First", "Second"]
+
+
+@pytest.mark.parametrize("bad_link", ["file:README.md", "file:////host/share/x", "http://[bad/post", "ftp://example.com/x"])
+def test_feed_stories_drops_an_entry_whose_link_is_not_http(bad_link):
+    entries = [feed_entry("Bad link", bad_link, 1), feed_entry("Good link", "https://example.com/good", 2)]
+    stories = discovery.feed_stories(entries, feed_config(), FEED_NOW, 48)
+    titles = []
+    for story in stories:
+        titles.append(story["title"])
+    assert titles == ["Good link"]
+
+
+@pytest.mark.parametrize("bad_href", ["file:README.md", "file:////host/share/x", "http://[bad/post"])
+def test_feed_stories_does_not_use_a_reddit_link_that_is_not_http(bad_href):
+    entry = feed_entry(
+        "Long write-up", "https://www.reddit.com/r/LocalLLaMA/comments/5/v/", 2,
+        f'<p>{LONG_TEXT}</p> <a href="{bad_href}">[link]</a>',
+    )
+    stories = discovery.feed_stories([entry], feed_config(REDDIT_FEED_URL), FEED_NOW, 48)
+    assert len(stories) == 1
+    assert stories[0]["source_urls"] == []
+    assert stories[0]["post_text"] is not None
+
+
+def test_feed_stories_treats_a_reddit_media_link_as_a_text_post():
+    entry = feed_entry(
+        "Look at this chart", "https://www.reddit.com/r/LocalLLaMA/comments/6/u/", 2,
+        f'<p>{LONG_TEXT}</p> <a href="https://i.redd.it/abc123.png">[link]</a>',
+    )
+    stories = discovery.feed_stories([entry], feed_config(REDDIT_FEED_URL), FEED_NOW, 48)
+    assert len(stories) == 1
+    assert stories[0]["source_urls"] == []
+    assert stories[0]["post_text"] == LONG_TEXT.strip() + "\n[link]"
+
+
+@pytest.mark.parametrize("entry_link, keeps_text", [
+    ("https://example.com/posts/1", True),
+    ("https://blog.example.com/posts/1", True),
+    ("https://other-site.org/posts/1", False),
+    ("https://notexample.com/posts/1", False),
+])
+def test_feed_stories_keeps_entry_text_only_from_the_feeds_own_site(entry_link, keeps_text):
+    entry = feed_entry("Long", entry_link, 1, f"<p>{LONG_TEXT}</p>")
+    stories = discovery.feed_stories([entry], feed_config("https://www.example.com/feed.xml"), FEED_NOW, 48)
+    assert stories[0]["source_urls"] == [entry_link]
+    assert (stories[0]["post_text"] is not None) is keeps_text

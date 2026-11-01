@@ -6,6 +6,15 @@ TRACKING_PARAMETER = re.compile(r"^(utm_\w+|erid|ysclid)$", re.IGNORECASE)
 X_HOSTS = ("x.com", "twitter.com", "mobile.twitter.com")
 
 
+def is_web_url(url):
+    """True for an http or https link with a host. A file: link or one urlsplit cannot parse (http://[bad) is not."""
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return False
+    return parts.scheme in ("http", "https") and parts.netloc != ""
+
+
 def host_of(url):
     """The URL's host in lower case, without "www.": the same site however the link was written."""
     return urlsplit(url).netloc.lower().removeprefix("www.")

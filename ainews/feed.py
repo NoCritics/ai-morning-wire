@@ -101,13 +101,37 @@ def atom_link(entry_element):
     return ""
 
 
+def has_doctype(feed_xml):
+    """True when a DOCTYPE comes before the root element's opening tag, in any letter case.
+
+    A DOCTYPE is how entity-expansion attacks arrive, and a feed from the web has no need for one. Only the part
+    before the root element counts, so an entry whose text mentions <!DOCTYPE html> (in CDATA) is fine.
+    """
+    position = 0
+    while True:
+        tag_start = feed_xml.find("<", position)
+        if tag_start == -1:
+            return False
+        if feed_xml[tag_start:tag_start + len("<!DOCTYPE")].upper() == "<!DOCTYPE":
+            return True
+        if feed_xml.startswith("<?", tag_start):
+            end_marker = "?>"
+        elif feed_xml.startswith("<!--", tag_start):
+            end_marker = "-->"
+        else:
+            return False  # the root element's opening tag
+        tag_end = feed_xml.find(end_marker, tag_start)
+        if tag_end == -1:
+            return False
+        position = tag_end + len(end_marker)
+
+
 def parse_entries(feed_xml):
     """Feed title and entries in feed order (RSS 2.0, RSS 1.0/RDF or Atom): url, title, published, text_html.
 
     Raises ElementTree.ParseError for non-XML, a DOCTYPE, or XML that is not a feed.
     """
-    # A DOCTYPE is how entity-expansion attacks arrive, and a feed from the web has no need for one.
-    if "<!DOCTYPE" in feed_xml.upper():
+    if has_doctype(feed_xml):
         raise ElementTree.ParseError("feed has a DOCTYPE")
     root = ElementTree.fromstring(feed_xml)
     root_name = local_name(root.tag)
@@ -178,8 +202,12 @@ def reddit_outside_link(text_html):
 
 
 def is_reddit(url):
+    """True for reddit.com and redd.it (Reddit's image, video and preview hosts) and their subdomains."""
     host = urls.host_of(url)
-    return host == "reddit.com" or host.endswith(".reddit.com")
+    for reddit_host in ("reddit.com", "redd.it"):
+        if host == reddit_host or host.endswith("." + reddit_host):
+            return True
+    return False
 
 
 def fetch_feed_xml(fetch_page, url, sleep, after_another_reddit_request):

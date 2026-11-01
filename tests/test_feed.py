@@ -146,12 +146,24 @@ def test_parse_entries_rejects_html():
 
 @pytest.mark.parametrize("bad_text", [
     '<?xml version="1.0"?><!DOCTYPE x [<!ENTITY a "aaaa">]><rss/>',
+    '<?xml version="1.0"?><!doctype rss><rss/>',
+    '<?xml version="1.0"?><!-- <rss> --><!DOCTYPE x [<!ENTITY a "aaaa">]><rss/>',
     "not xml",
     "<note/>",
 ])
 def test_parse_entries_rejects(bad_text):
     with pytest.raises(ElementTree.ParseError):
         feed.parse_entries(bad_text)
+
+
+def test_parse_entries_accepts_a_doctype_mentioned_inside_an_entry():
+    feed_xml = (
+        '<?xml version="1.0"?><rss version="2.0"><channel><title>Blog</title><item><title>HTML tips</title>'
+        "<link>https://example.com/html</link><description><![CDATA[Start with <!DOCTYPE html> always.]]></description>"
+        "</item></channel></rss>"
+    )
+    title, entries = feed.parse_entries(feed_xml)
+    assert entries[0]["text_html"] == "Start with <!DOCTYPE html> always."
 
 
 def test_reddit_outside_link():
@@ -168,6 +180,11 @@ def test_reddit_outside_link():
     ("https://reddit.com/r/x/.rss", True),
     ("https://notreddit.com/feed", False),
     ("https://example.com/reddit.com", False),
+    ("https://redd.it/abc", True),
+    ("https://i.redd.it/abc.png", True),
+    ("https://v.redd.it/abc", True),
+    ("https://preview.redd.it/abc.jpg", True),
+    ("https://notredd.it/abc", False),
 ])
 def test_is_reddit(url, expected):
     assert feed.is_reddit(url) is expected

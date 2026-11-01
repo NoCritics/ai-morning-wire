@@ -222,6 +222,26 @@ def test_setup_paces_two_subreddits(tmp_path):
     assert len(config.load_feeds(tmp_path)) == 2
 
 
+def test_setup_strips_control_characters_from_a_typed_name_and_a_pasted_link(tmp_path):
+    code, shown, sleeps, ask = run(tmp_path, ["", "https://example.com/\x07feed\x7f", "Lab\x7fBlog\x1b", "", ""], {BLOG_URL: DATED_FEED})
+    assert code == 0
+    assert config.load_feeds(tmp_path) == [{"name": "LabBlog", "url": BLOG_URL, "ai_only": True, "max": 5}]
+
+
+def test_setup_writes_nothing_when_the_new_file_would_not_load(tmp_path, monkeypatch):
+    (tmp_path / "feeds.toml").write_text(EXISTING_FILE, encoding="utf-8")
+    original = (tmp_path / "feeds.toml").read_bytes()
+
+    def broken_format(feeds_list):
+        return '[[feed]]\nname = "Lab\x7fBlog"\nurl = "https://example.com/feed"\n'
+
+    monkeypatch.setattr(feeds, "format_feeds_toml", broken_format)
+    code, shown, sleeps, ask = run(tmp_path, ["2"], {})
+    assert code == 3
+    assert (tmp_path / "feeds.toml").read_bytes() == original
+    assert "The new feeds.toml would not load, so nothing was saved: feeds.toml is not valid TOML" in shown.text()
+
+
 def test_plain_text_removes_control_characters_and_truncates():
     cleaned = feeds.plain_text("a\x1b[31mb\nc" + "x" * 200)
     assert "\x1b" not in cleaned

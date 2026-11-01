@@ -247,14 +247,22 @@ def telegram_stories(posts, now, since_hours, max_stories=TELEGRAM_MAX_STORIES_P
 
 
 def feed_stories(entries, feed, now, since_hours):
-    """Stories from one user feed's entries, newest first, at most feed["max"] that pass every filter."""
+    """Stories from one user feed's entries, newest first, at most feed["max"] that pass every filter.
+
+    Only http and https links are used: an entry whose own link is anything else (a file: link, or one that does
+    not parse) is dropped, and such a Reddit [link] counts as no outside link. An entry's own text is kept only
+    from Reddit text posts and from entries on the feed's own site (or a subdomain of it).
+    """
     oldest = now - timedelta(hours=since_hours)
     recent_entries = []
     for entry in entries:
+        if not urls.is_web_url(entry["url"]):
+            continue
         if entry["published"] is not None and entry["published"] >= oldest:
             recent_entries.append(entry)
     newest_first = sorted(recent_entries, key=lambda entry: entry["published"], reverse=True)
     reddit = feed_module.is_reddit(feed["url"])
+    feed_host = urls.host_of(feed["url"])
     stories = []
     for entry in newest_first:
         plain_text = sources.html_to_text(entry["text_html"])
@@ -262,7 +270,7 @@ def feed_stories(entries, feed, now, since_hours):
         outside_link = None
         if reddit:
             outside_link = feed_module.reddit_outside_link(entry["text_html"])
-            if outside_link is not None and feed_module.is_reddit(outside_link):
+            if outside_link is not None and (not urls.is_web_url(outside_link) or feed_module.is_reddit(outside_link)):
                 outside_link = None
         if outside_link is not None:
             source_urls = [outside_link]
@@ -274,7 +282,9 @@ def feed_stories(entries, feed, now, since_hours):
             post_text = plain_text
         else:
             source_urls = [entry["url"]]
-            post_text = plain_text if long_enough else None
+            entry_host = urls.host_of(entry["url"])
+            on_the_feeds_site = entry_host == feed_host or entry_host.endswith("." + feed_host)
+            post_text = plain_text if long_enough and on_the_feeds_site else None
         ai_check_url = outside_link if outside_link is not None else entry["url"]
         if feed["ai_only"] and not is_ai_story(entry["title"] + "\n" + plain_text, ai_check_url):
             continue

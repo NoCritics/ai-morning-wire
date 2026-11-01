@@ -426,7 +426,7 @@ def test_collect_raises_a_config_error_when_no_source_is_turned_on(tmp_path):
     settings["hacker_news"] = False
     settings["daily_papers"] = False
     settings["telegram"] = False
-    with pytest.raises(config.ConfigError, match=r"no source is turned on in \[sources\]"):
+    with pytest.raises(config.ConfigError, match=r"no source is turned on in \[sources\] and feeds.toml has no feeds"):
         collect.collect(tmp_path, RUN_DATE, NOW, 48, fetch_everything, read_source, settings=settings)
 
 
@@ -881,7 +881,7 @@ def test_collect_drops_a_link_two_feeds_share(tmp_path):
                                      feeds=[first_feed, second_feed], sleep=RecordingSleep())
     assert len(records) == 1
     assert records[0]["via"] == "First Blog"
-    assert notes == ["Second Blog story already covered: Shared LLM news again"]
+    assert notes == ["Second Blog story already covered: https://lab.example.com/posts/shared-llm"]
 
 
 def test_collect_skips_a_feed_story_already_seen(tmp_path):
@@ -1055,3 +1055,52 @@ def test_feed_source_stories_records_an_unexpected_error_as_a_failure(monkeypatc
     assert stories == []
     assert notes == ["Lab Blog feed unreadable: unexpected error: RuntimeError: odd feed content"]
     assert failures == {"Lab Blog": "unexpected error: RuntimeError: odd feed content"}
+
+
+def test_collect_survives_a_feed_entry_whose_link_does_not_parse(tmp_path):
+    everything_feed = {"name": "Lab Blog", "url": "https://lab.example.com/feed.xml", "ai_only": False, "max": 5}
+    pages = {everything_feed["url"]: rss_feed([
+        ("Broken link", "http://[bad/post", FEED_PUBLISHED, "Teaser."),
+        ("Good post", "https://lab.example.com/posts/good", FEED_PUBLISHED - timedelta(minutes=1), "Teaser."),
+    ])}
+    records, notes = collect.collect(tmp_path, RUN_DATE, NOW, 48, pages.__getitem__, read_source, settings=feeds_only_settings(),
+                                     feeds=[everything_feed], sleep=RecordingSleep())
+    story_urls = []
+    for record in records:
+        story_urls.append(record["story_url"])
+    assert story_urls == ["https://lab.example.com/posts/good"]
+    assert notes == []
+
+
+def test_feed_source_stories_keeps_reddit_waiting_within_the_budget():
+    old_post = reddit_feed([("Old LLM post", "https://www.reddit.com/r/x/comments/old/", NOW - timedelta(hours=100), "<p>old</p>")])
+    subreddits = []
+    pages = {}
+    for number in range(1, 16):
+        subreddit = user_feed(f"r/s{number}", f"https://www.reddit.com/r/s{number}/.rss")
+        subreddits.append(subreddit)
+        pages[subreddit["url"]] = old_post
+    sleep = RecordingSleep()
+    notes = []
+    failures = {}
+    collect.feed_source_stories(pages.__getitem__, subreddits, NOW, 48, sleep, notes, failures)
+    assert sum(sleep.calls) <= collect.REDDIT_MAX_WAIT_SECONDS
+    assert sleep.calls == [5] * 12
+    assert notes == ["r/s14 feed skipped: Reddit wait limit reached", "r/s15 feed skipped: Reddit wait limit reached"]
+    assert failures == {}
+
+
+def test_feed_source_stories_skips_a_reddit_retry_past_the_budget():
+    first_subreddit = user_feed("r/a", "https://www.reddit.com/r/a/.rss")
+    second_subreddit = user_feed("r/b", "https://www.reddit.com/r/b/.rss")
+
+    def always_429(url):
+        raise sources.SourceError("HTTP 429 from www.reddit.com", status=429)
+
+    sleep = RecordingSleep()
+    notes = []
+    failures = {}
+    collect.feed_source_stories(always_429, [first_subreddit, second_subreddit], NOW, 48, sleep, notes, failures)
+    assert sleep.calls == [30, 5]
+    assert notes == ["r/a feed unreadable: HTTP 429 from www.reddit.com", "r/b feed skipped: Reddit wait limit reached"]
+    assert failures == {"r/a": "HTTP 429 from www.reddit.com"}

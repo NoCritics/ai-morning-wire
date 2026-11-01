@@ -3,7 +3,7 @@
 Usage: python feeds.py setup [--root DIR] [--list-only]
 Lists the current feeds, offers to remove some, then adds subreddits and pasted feed links, checking each one
 by reading it once. feeds.toml is written only when something changed. With --list-only it just lists the feeds.
-Exit code 3 means feeds.toml exists but does not load; it is left untouched.
+Exit code 3 means feeds.toml exists but does not load, or the new one would not load; the file is left untouched.
 """
 import argparse
 import json
@@ -22,13 +22,16 @@ NEWEST_TITLES_SHOWN = 3
 TERMS_NOTE = (
     "Each site's terms apply to automated reading, and you are responsible for the feeds you add."
 )
-# Draft wording: replaced with a researched reading of Reddit's terms before release.
 REDDIT_TERMS_WARNING = (
     "Reddit's User Agreement (effective 2026-07-01, section 7, read 2026-11-01) forbids accessing or collecting data "
     "from its services by automated means except as its terms or a separate agreement permit, conditionally allows "
     "crawling within its robots.txt, and prohibits scraping without prior written consent. "
-    "I could not read robots.txt, so whether a feed request is permitted is unverified. "
-    "This tool makes one feed request per subreddit per run, with no login; whether that is allowed is your call."
+    "Its Data API Terms (section 3.1) say that if you are interested in using the Data APIs \"for commercial purposes, "
+    "research in excess of rate limits, or for any use that is not expressly permitted under the Data API Terms, then "
+    "you will need to enter into a separate agreement\". "
+    "robots.txt could not be read on 2026-11-01 (Reddit answered 403), so whether a feed request is permitted is unverified. "
+    "This tool makes one feed request per subreddit per run (a second after a 429), with no login; whether that is "
+    "allowed is your call."
 )
 REDDIT_THROTTLE_WARNING = (
     "Reddit throttles unauthenticated feed requests, so a morning can miss a subreddit."
@@ -47,14 +50,19 @@ def reddit_feed_url(name):
     return f"https://www.reddit.com/r/{name}/.rss"
 
 
-def plain_text(text):
-    """Text from an untrusted feed made safe to print: control characters removed, cut to about 100 characters."""
+def without_control_characters(text):
+    """The text without control, format and other Unicode category C characters, which TOML strings cannot hold."""
     kept_characters = []
     for character in text:
         if unicodedata.category(character).startswith("C"):
             continue
         kept_characters.append(character)
-    cleaned = "".join(kept_characters).strip()
+    return "".join(kept_characters)
+
+
+def plain_text(text):
+    """Text from an untrusted feed made safe to print: control characters removed, cut to about 100 characters."""
+    cleaned = without_control_characters(text).strip()
     if len(cleaned) > MAX_SHOWN_TITLE_CHARS:
         cleaned = cleaned[:MAX_SHOWN_TITLE_CHARS] + "..."
     return cleaned
@@ -173,7 +181,7 @@ def add_subreddits(feeds, ask, show, fetch_page, sleep, state):
 def ask_feed_name(feeds, default_name, ask, show):
     """The name for a new feed, or None when no usable name was given."""
     while True:
-        typed = ask(f"Name for this feed [{default_name}]: ").strip()
+        typed = without_control_characters(ask(f"Name for this feed [{default_name}]: ")).strip()
         name = typed or default_name
         if name in config.RESERVED_FEED_NAMES:
             show(f"'{plain_text(name)}' is the name of a built-in source, pick another.")
@@ -188,10 +196,10 @@ def ask_feed_name(feeds, default_name, ask, show):
 
 def add_pasted_feeds(feeds, ask, show, fetch_page, sleep, state):
     while True:
-        link = ask("Add a feed? Paste its link, or press Enter to finish. ").strip()
+        link = without_control_characters(ask("Add a feed? Paste its link, or press Enter to finish. ")).strip()
         if link == "":
             return
-        if not link.startswith(("http://", "https://")):
+        if not urls.is_web_url(link):
             show("Only http:// and https:// links work.")
             continue
         result, problem = try_check(link, fetch_page, sleep, state["reddit_requested"])
@@ -242,12 +250,13 @@ def run_setup(root, ask, show, fetch_page, sleep, list_only):
     if not state["changed"]:
         show("No changes.")
         return 0
-    store.write_text_atomic(root / "feeds.toml", format_feeds_toml(feeds))
+    feeds_text = format_feeds_toml(feeds)
     try:
-        saved_feeds = config.load_feeds(root)
+        saved_feeds = config.feeds_from_text(feeds_text)
     except config.ConfigError as error:
-        show(f"feeds.toml was written but does not load back: {error}")
+        show(f"The new feeds.toml would not load, so nothing was saved: {error}")
         return 3
+    store.write_text_atomic(root / "feeds.toml", feeds_text)
     show("Saved feeds.toml.")
     show_feed_list(saved_feeds, show)
     return 0

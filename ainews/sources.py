@@ -77,6 +77,9 @@ def curl_get(url, headers, timeout):
 
 
 def http_get(url, headers=None, timeout=30):
+    if not urls.is_web_url(url):
+        # A file: link would read a local file, and on Windows file:////host/... opens an SMB connection.
+        raise SourceError(f"not an http or https link: {url[:100]!r}")
     request_headers = {"User-Agent": USER_AGENT}
     if headers:
         request_headers.update(headers)

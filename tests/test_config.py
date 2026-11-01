@@ -158,7 +158,8 @@ FEED_URL_LINE = 'url = "https://example.com/feed.xml"\n'
     [
         ('[[feed]]\nname = "A"\n', "feed 1: 'url' is missing"),
         ("[[feed]]\n" + FEED_URL_LINE, "feed 1: 'name' is missing"),
-        ('[[feed]]\nname = "A"\nurl = "ftp://x"\n', "must start with http:// or https://"),
+        ('[[feed]]\nname = "A"\nurl = "ftp://x"\n', "must be an http:// or https:// link"),
+        ('[[feed]]\nname = "A"\nurl = "http://[bad/feed"\n', "must be an http:// or https:// link"),
         (
             '[[feed]]\nname = "A"\n' + FEED_URL_LINE + '[[feed]]\nname = "A"\n' + FEED_URL_LINE,
             "two feeds are named 'A'",

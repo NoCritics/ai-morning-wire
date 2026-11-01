@@ -297,6 +297,16 @@ def test_http_get_retries_through_curl_when_the_certificate_check_fails(monkeypa
     assert curl_calls[0][1]["User-Agent"] == sources.USER_AGENT
 
 
+@pytest.mark.parametrize("bad_url", ["file:README.md", "file:////host/share/x", "ftp://example.com/x", "http://[bad/post"])
+def test_http_get_refuses_a_link_that_is_not_http_before_any_request(monkeypatch, bad_url):
+    def urlopen_must_not_run(request, timeout=30):
+        raise AssertionError("urlopen was called")
+
+    monkeypatch.setattr(sources.urllib.request, "urlopen", urlopen_must_not_run)
+    with pytest.raises(sources.SourceError, match="not an http or https link"):
+        sources.http_get(bad_url)
+
+
 def test_http_get_reports_a_pdf_instead_of_returning_binary(monkeypatch):
     def pdf_urlopen(request, timeout=30):
         return FakeResponse(b"%PDF-1.7 binary stream", "application/pdf")
