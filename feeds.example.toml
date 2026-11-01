@@ -1,0 +1,19 @@
+# Your own RSS and Atom feeds for AI Morning Wire. setup.ps1 manages this file, and editing it by hand is fine.
+# Copy this file to feeds.toml (which stays out of git). Without a feeds.toml, no feeds are added.
+# Each [[feed]] block is one feed. Give the feed address, not the web page.
+
+# name (required): how the feed is labelled in the digest. Must be unique, and cannot be a built-in
+#   source name (AlphaSignal, Hacker News, Hugging Face Daily Papers, Telegram).
+# url (required): the feed address, starting with http:// or https://.
+# ai_only (optional, default true): keep only entries that look AI-related. Set false for a feed that is all about AI already.
+# max (optional, default 5): most stories taken from this feed per day (1 or more).
+
+# [[feed]]
+# name = "r/LocalLLaMA"
+# url = "https://www.reddit.com/r/LocalLLaMA/.rss"
+# ai_only = false
+# max = 5
+
+# [[feed]]
+# name = "Example News"
+# url = "https://example.com/feed.xml"

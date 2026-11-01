@@ -8,4 +8,5 @@ work/
 .venv/
 .claude/scheduled_tasks.lock
 config.toml
+feeds.toml
 .claude/settings.local.json

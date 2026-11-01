@@ -124,3 +124,54 @@ def test_load_config_reports_an_unreadable_file_as_config_error(tmp_path):
     (tmp_path / "config.toml").mkdir()
     with pytest.raises(config.ConfigError, match="could not be read"):
         config.load_config(tmp_path)
+
+
+def write_feeds(folder, text):
+    (folder / "feeds.toml").write_text(text, encoding="utf-8")
+
+
+def test_load_feeds_without_a_file_is_empty(tmp_path):
+    assert config.load_feeds(tmp_path) == []
+
+
+def test_load_feeds_fills_the_defaults(tmp_path):
+    write_feeds(tmp_path, '[[feed]]\nname = "Blog"\nurl = "https://example.com/feed.xml"\n')
+    assert config.load_feeds(tmp_path) == [
+        {"name": "Blog", "url": "https://example.com/feed.xml", "ai_only": True, "max": 5},
+    ]
+
+
+def test_load_feeds_reads_utf8_names(tmp_path):
+    write_feeds(tmp_path, '[[feed]]\nname = "Нейросети"\nurl = "https://example.com/feed.xml"\nai_only = false\nmax = 3\n')
+    feeds = config.load_feeds(tmp_path)
+    assert feeds[0]["name"] == "Нейросети"
+    assert feeds[0]["ai_only"] is False
+    assert feeds[0]["max"] == 3
+
+
+FEED_URL_LINE = 'url = "https://example.com/feed.xml"\n'
+
+
+@pytest.mark.parametrize(
+    "feeds_text, message_fragment",
+    [
+        ('[[feed]]\nname = "A"\n', "feed 1: 'url' is missing"),
+        ("[[feed]]\n" + FEED_URL_LINE, "feed 1: 'name' is missing"),
+        ('[[feed]]\nname = "A"\nurl = "ftp://x"\n', "must start with http:// or https://"),
+        (
+            '[[feed]]\nname = "A"\n' + FEED_URL_LINE + '[[feed]]\nname = "A"\n' + FEED_URL_LINE,
+            "two feeds are named 'A'",
+        ),
+        ('[[feed]]\nname = "Hacker News"\n' + FEED_URL_LINE, "is a built-in source name"),
+        ('[[feed]]\nname = "A"\n' + FEED_URL_LINE + "foo = 1\n", "unknown key 'foo'"),
+        ('[[feed]]\nname = "A"\n' + FEED_URL_LINE + 'ai_only = "yes"\n', "'ai_only' must be true or false"),
+        ('[[feed]]\nname = "A"\n' + FEED_URL_LINE + "max = 0\n", "'max' must be 1 or more"),
+        ("[[feed\n", "feeds.toml is not valid TOML"),
+        ("feed = 3\n", "'feed' must be a list of [[feed]] tables"),
+    ],
+)
+def test_load_feeds_rejects(tmp_path, feeds_text, message_fragment):
+    write_feeds(tmp_path, feeds_text)
+    with pytest.raises(config.ConfigError, match="feeds.toml") as error_info:
+        config.load_feeds(tmp_path)
+    assert message_fragment in str(error_info.value)

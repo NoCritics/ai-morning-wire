@@ -90,3 +90,66 @@ def load_config(root):
     if settings["telegram"] and len(settings["telegram_channels"]) == 0:
         raise ConfigError("config.toml: telegram is on but telegram_channels is empty")
     return settings
+
+
+FEED_DEFAULT_MAX = 5
+RESERVED_FEED_NAMES = ("AlphaSignal", "Hacker News", "Hugging Face Daily Papers", "Telegram")
+FEED_KEYS = ("name", "url", "ai_only", "max")
+
+
+def check_feed(feed_table, number):
+    where = f"feeds.toml: feed {number}"
+    if not isinstance(feed_table, dict):
+        raise ConfigError(f"{where}: must be a [[feed]] table")
+    for key in feed_table:
+        if key not in FEED_KEYS:
+            raise ConfigError(f"{where}: unknown key '{key}'")
+    for required_key in ("name", "url"):
+        if required_key not in feed_table:
+            raise ConfigError(f"{where}: '{required_key}' is missing")
+        required_value = feed_table[required_key]
+        if not isinstance(required_value, str) or required_value.strip() == "":
+            raise ConfigError(f"{where}: '{required_key}' must be a non-empty string")
+    name = feed_table["name"]
+    if name in RESERVED_FEED_NAMES:
+        raise ConfigError(f"{where}: '{name}' is a built-in source name, pick another")
+    url = feed_table["url"]
+    if not url.startswith(("http://", "https://")):
+        raise ConfigError(f"{where}: 'url' must start with http:// or https://, not {url!r}")
+    ai_only = feed_table.get("ai_only", True)
+    if not isinstance(ai_only, bool):
+        raise ConfigError(f"{where}: 'ai_only' must be true or false")
+    maximum = feed_table.get("max", FEED_DEFAULT_MAX)
+    if isinstance(maximum, bool) or not isinstance(maximum, int):
+        raise ConfigError(f"{where}: 'max' must be a whole number")
+    if maximum < 1:
+        raise ConfigError(f"{where}: 'max' must be 1 or more, not {maximum}")
+    return {"name": name, "url": url, "ai_only": ai_only, "max": maximum}
+
+
+def load_feeds(root):
+    path = root / "feeds.toml"
+    if not path.exists():
+        return []
+    try:
+        with open(path, "rb") as feeds_file:
+            parsed = tomllib.load(feeds_file)
+    except (tomllib.TOMLDecodeError, UnicodeDecodeError) as error:
+        raise ConfigError(f"feeds.toml is not valid TOML: {error}") from error
+    except OSError as error:
+        raise ConfigError(f"feeds.toml could not be read: {error}") from error
+    for key in parsed:
+        if key != "feed":
+            raise ConfigError(f"feeds.toml: unknown key '{key}' at the top level")
+    feed_tables = parsed.get("feed", [])
+    if not isinstance(feed_tables, list):
+        raise ConfigError("feeds.toml: 'feed' must be a list of [[feed]] tables")
+    feeds = []
+    names_seen = []
+    for index, feed_table in enumerate(feed_tables, start=1):
+        feed = check_feed(feed_table, index)
+        if feed["name"] in names_seen:
+            raise ConfigError(f"feeds.toml: two feeds are named '{feed['name']}'")
+        names_seen.append(feed["name"])
+        feeds.append(feed)
+    return feeds
