@@ -142,10 +142,26 @@ def ask_numbers_to_remove(feeds, ask, show):
 
 
 def names_in_use(feeds):
+    """The feed names in letter-case-folded form, for comparing without regard to case."""
     names = []
     for feed_settings in feeds:
-        names.append(feed_settings["name"])
+        names.append(feed_settings["name"].casefold())
     return names
+
+
+def is_reserved_name(name):
+    for reserved_name in config.RESERVED_FEED_NAMES:
+        if name.casefold() == reserved_name.casefold():
+            return True
+    return False
+
+
+def is_feed_link_in_use(feeds, link):
+    """True when a feed already has this link, ignoring scheme, www., host letter case, a trailing slash and tracking parameters."""
+    for feed_settings in feeds:
+        if urls.normalize_url(feed_settings["url"]) == urls.normalize_url(link):
+            return True
+    return False
 
 
 def add_subreddits(feeds, ask, show, fetch_page, sleep, reddit_pacing):
@@ -157,7 +173,7 @@ def add_subreddits(feeds, ask, show, fetch_page, sleep, reddit_pacing):
             continue
         feed_name = "r/" + name
         url = f"https://www.reddit.com/r/{name}/.rss"
-        if feed_name in names_in_use(feeds):
+        if feed_name.casefold() in names_in_use(feeds):
             show(f"{feed_name} is already in your feeds.")
             continue
         result, problem = try_check(url, fetch_page, sleep, reddit_pacing)
@@ -174,9 +190,9 @@ def ask_feed_name(feeds, default_name, ask, show):
     while True:
         typed = without_control_characters(ask(f"Name for this feed [{default_name}]: ")).strip()
         name = typed or default_name
-        if name in config.RESERVED_FEED_NAMES:
+        if is_reserved_name(name):
             show(f"'{plain_text(name)}' is the name of a built-in source, pick another.")
-        elif name in names_in_use(feeds):
+        elif name.casefold() in names_in_use(feeds):
             show(f"You already have a feed named '{plain_text(name)}', pick another.")
         else:
             return name
@@ -192,6 +208,9 @@ def add_pasted_feeds(feeds, ask, show, fetch_page, sleep, reddit_pacing):
             return
         if not urls.is_web_url(link):
             show("Only http:// and https:// links work.")
+            continue
+        if is_feed_link_in_use(feeds, link):
+            show("That feed is already in your feeds.")
             continue
         result, problem = try_check(link, fetch_page, sleep, reddit_pacing)
         if problem is not None:

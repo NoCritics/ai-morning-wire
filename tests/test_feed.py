@@ -139,6 +139,26 @@ def test_parse_entries_reads_rdf():
     assert entries[1]["published"] == datetime(2026, 10, 31, 7, 0, tzinfo=timezone.utc)
 
 
+def test_parse_entries_keeps_an_rss_item_whose_atom_self_link_comes_before_its_link():
+    feed_xml = (
+        '<?xml version="1.0"?><rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom"><channel><title>T</title>'
+        '<item><title>Post</title><atom:link rel="self" href="https://example.com/self"/><link>https://example.com/a</link>'
+        "<pubDate>Sun, 01 Nov 2026 08:00:00 GMT</pubDate></item></channel></rss>"
+    )
+    _, entries = feed.parse_entries(feed_xml)
+    assert story_urls(entries) == ["https://example.com/a"]
+
+
+def test_parse_entries_prefers_the_plain_title_over_a_media_title_before_it():
+    feed_xml = (
+        '<?xml version="1.0"?><rss version="2.0" xmlns:media="http://search.yahoo.com/mrss/"><channel><title>T</title>'
+        "<item><media:title>Video caption</media:title><title>The headline</title><link>https://example.com/a</link>"
+        "<pubDate>Sun, 01 Nov 2026 08:00:00 GMT</pubDate></item></channel></rss>"
+    )
+    _, entries = feed.parse_entries(feed_xml)
+    assert entries[0]["title"] == "The headline"
+
+
 def test_parse_entries_rejects_html():
     with pytest.raises(ElementTree.ParseError):
         feed.parse_entries("<html><body>hi</body></html>")

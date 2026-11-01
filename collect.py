@@ -23,7 +23,8 @@ from ainews import config, discovery, feed, sources, store, urls
 MAX_SOURCES_PER_STORY = 5
 ALPHASIGNAL = "AlphaSignal"
 MAX_SLUG_LENGTH = 80
-REDDIT_MAX_WAIT_SECONDS = 60  # collect.py runs under a ~120 s tool timeout in the morning session
+FEED_STEP_MAX_SECONDS = 90  # the whole feed step, pauses included; the morning session runs collect.py with a 10-minute tool timeout
+FEED_FETCH_TIMEOUT_SECONDS = 15
 UNREADABLE_PAGE_ERRORS = (sources.SourceError, json.JSONDecodeError, KeyError, TypeError, ValueError)
 BUILT_IN_SOURCES = {  # source name -> setting key, in the order the daily cap takes stories; feeds come after them
     ALPHASIGNAL: "alphasignal",
@@ -37,8 +38,12 @@ class EverySourceUnreadable(Exception):
     """Every source config.toml turns on failed outright. The message lists each source's error."""
 
 
-class RedditWaitLimitReached(Exception):
-    """The next pause for Reddit would take the run's Reddit waiting past REDDIT_MAX_WAIT_SECONDS."""
+class FeedTimeLimitReached(Exception):
+    """The feed step's time budget is spent."""
+
+
+def fetch_feed_page(url):
+    return sources.http_get(url, timeout=FEED_FETCH_TIMEOUT_SECONDS)
 
 
 def new_record(story, slug, via):
@@ -159,34 +164,36 @@ def extra_stories(fetch_page, now, since_hours, run_date, settings, notes, failu
     return found
 
 
-def feed_source_stories(fetch_page, feeds, now, since_hours, sleep, notes, failures):
+def feed_source_stories(fetch_page, feeds, now, since_hours, sleep, notes, failures, clock):
     """The recent stories of each feed in feeds.toml, fetched one at a time. A feed that cannot be fetched or
     parsed, or fails in any unexpected way, is noted and left in failures (name -> error), and the other feeds are
     still read; one with no dated entries is only noted.
 
-    The pauses between Reddit requests and before a retry add up to at most REDDIT_MAX_WAIT_SECONDS per run, since
-    the morning run has a time limit: a Reddit feed whose next pause would go past it is skipped and only noted."""
+    The whole step has a time budget of FEED_STEP_MAX_SECONDS (clock returns seconds), since the morning run has a
+    time limit: once it is spent, each feed not yet fetched is skipped, and so is a feed whose next pause (between
+    Reddit requests or before a retry) would go past it. A skipped feed is noted and left in failures."""
     found = []
     reddit_pacing = {"requested": False}
-    reddit_waited_seconds = 0
+    start_seconds = clock()
 
-    def sleep_within_the_reddit_budget(seconds):
-        nonlocal reddit_waited_seconds
-        if reddit_waited_seconds + seconds > REDDIT_MAX_WAIT_SECONDS:
-            raise RedditWaitLimitReached()
-        reddit_waited_seconds += seconds
+    def sleep_within_the_time_budget(seconds):
+        if clock() - start_seconds + seconds > FEED_STEP_MAX_SECONDS:
+            raise FeedTimeLimitReached()
         sleep(seconds)
 
     for user_feed in feeds:
         try:
-            feed_xml = feed.fetch_feed_xml(fetch_page, user_feed["url"], sleep_within_the_reddit_budget, reddit_pacing)
-            feed_title, entries = feed.parse_entries(feed_xml)
+            if clock() - start_seconds >= FEED_STEP_MAX_SECONDS:
+                raise FeedTimeLimitReached()
+            feed_xml = feed.fetch_feed_xml(fetch_page, user_feed["url"], sleep_within_the_time_budget, reddit_pacing)
+            _, entries = feed.parse_entries(feed_xml)
             if not feed.has_dated_entry(entries):
                 notes.append(f"{user_feed['name']} feed has no dated entries")
                 continue
             found.extend(discovery.feed_stories(entries, user_feed, now, since_hours))
-        except RedditWaitLimitReached:
-            notes.append(f"{user_feed['name']} feed skipped: Reddit wait limit reached")
+        except FeedTimeLimitReached:
+            notes.append(f"{user_feed['name']} feed skipped: time limit for feeds reached")
+            failures[user_feed["name"]] = "skipped: time limit for feeds reached"
         except (sources.SourceError, ElementTree.ParseError) as error:
             notes.append(f"{user_feed['name']} feed unreadable: {error}")
             failures[user_feed["name"]] = str(error)
@@ -271,11 +278,16 @@ def pick_round_robin(candidates, max_stories, claimed_keys, source_names, resolv
     return picked, duplicates
 
 
-def collect(root, run_date, now, since_hours, fetch_page=None, read_source=None, settings=None, feeds=None, sleep=None):
+def collect(root, run_date, now, since_hours, fetch_page=None, read_source=None, settings=None, feeds=None, sleep=None, clock=None):
     """Returns (records, notes). Raises config.ConfigError when no source (built-in or feed) is turned on or a
-    config file is bad, and EverySourceUnreadable when every source that is turned on failed outright."""
+    config file is bad, and EverySourceUnreadable when every source that is turned on failed outright or was
+    skipped for lack of time. Feeds are read with fetch_page, or with fetch_feed_page when none is given."""
+    feed_fetch_page = fetch_page
     if fetch_page is None:
         fetch_page = sources.http_get
+        feed_fetch_page = fetch_feed_page
+    if clock is None:
+        clock = time.monotonic
     if read_source is None:
         read_source = sources.read_source
     if settings is None:
@@ -332,7 +344,7 @@ def collect(root, run_date, now, since_hours, fetch_page=None, read_source=None,
 
     extra_notes = []
     found_stories = extra_stories(fetch_page, now, since_hours, run_date, settings, extra_notes, failures)
-    found_stories.extend(feed_source_stories(fetch_page, feeds, now, since_hours, sleep, extra_notes, failures))
+    found_stories.extend(feed_source_stories(feed_fetch_page, feeds, now, since_hours, sleep, extra_notes, failures, clock))
     post_texts = {}  # slug -> a feed entry's own text, saved as a source file but never written to stories.json
     for story in found_stories:
         if story["url"] in seen or story["published"] is None:

@@ -986,7 +986,7 @@ def test_feed_source_stories_notes_a_feed_without_dated_entries():
     undated_feed = '<?xml version="1.0"?><rss version="2.0"><channel><item><title>LLM post</title><link>https://lab.example.com/p</link></item></channel></rss>'
     notes = []
     failures = {}
-    stories = collect.feed_source_stories({lab_feed["url"]: undated_feed}.__getitem__, [lab_feed], NOW, 48, RecordingSleep(), notes, failures)
+    stories = collect.feed_source_stories({lab_feed["url"]: undated_feed}.__getitem__, [lab_feed], NOW, 48, RecordingSleep(), notes, failures, SteppingClock(0))
     assert stories == []
     assert notes == ["Lab Blog feed has no dated entries"]
     assert failures == {}
@@ -997,7 +997,7 @@ def test_feed_source_stories_does_not_note_a_feed_whose_entries_are_all_old():
     old_feed = rss_feed([("LLM post", "https://lab.example.com/p", NOW - timedelta(hours=100), "Teaser.")])
     notes = []
     failures = {}
-    stories = collect.feed_source_stories({lab_feed["url"]: old_feed}.__getitem__, [lab_feed], NOW, 48, RecordingSleep(), notes, failures)
+    stories = collect.feed_source_stories({lab_feed["url"]: old_feed}.__getitem__, [lab_feed], NOW, 48, RecordingSleep(), notes, failures, SteppingClock(0))
     assert stories == []
     assert notes == []
     assert failures == {}
@@ -1008,7 +1008,7 @@ def test_feed_source_stories_notes_a_feed_that_is_not_xml():
     notes = []
     failures = {}
     stories = collect.feed_source_stories({lab_feed["url"]: "<html><body>Not a feed"}.__getitem__, [lab_feed], NOW, 48, RecordingSleep(),
-                                          notes, failures)
+                                          notes, failures, SteppingClock(0))
     assert stories == []
     assert len(notes) == 1
     assert notes[0].startswith("Lab Blog feed unreadable: ")
@@ -1051,7 +1051,7 @@ def test_feed_source_stories_records_an_unexpected_error_as_a_failure(monkeypatc
     story_xml = rss_feed([("LLM post", "https://lab.example.com/p", FEED_PUBLISHED, "Teaser.")])
     notes = []
     failures = {}
-    stories = collect.feed_source_stories({lab_feed["url"]: story_xml}.__getitem__, [lab_feed], NOW, 48, RecordingSleep(), notes, failures)
+    stories = collect.feed_source_stories({lab_feed["url"]: story_xml}.__getitem__, [lab_feed], NOW, 48, RecordingSleep(), notes, failures, SteppingClock(0))
     assert stories == []
     assert notes == ["Lab Blog feed unreadable: unexpected error: RuntimeError: odd feed content"]
     assert failures == {"Lab Blog": "unexpected error: RuntimeError: odd feed content"}
@@ -1072,35 +1072,100 @@ def test_collect_survives_a_feed_entry_whose_link_does_not_parse(tmp_path):
     assert notes == []
 
 
-def test_feed_source_stories_keeps_reddit_waiting_within_the_budget():
+class SteppingClock:
+    """A clock that returns the current time and then moves it on by step_seconds."""
+
+    def __init__(self, step_seconds):
+        self.seconds = 0
+        self.step_seconds = step_seconds
+
+    def __call__(self):
+        current_seconds = self.seconds
+        self.seconds += self.step_seconds
+        return current_seconds
+
+
+SKIPPED_FOR_TIME = "skipped: time limit for feeds reached"
+
+
+def test_feed_source_stories_skips_the_feeds_left_once_the_time_budget_is_spent():
+    old_post = rss_feed([("Old post", "https://lab.example.com/posts/old", NOW - timedelta(hours=100), "Teaser.")])
+    feeds = []
+    pages = {}
+    for number in range(1, 5):
+        lab_feed = user_feed(f"Blog {number}", f"https://blog{number}.example.com/feed.xml")
+        feeds.append(lab_feed)
+        pages[lab_feed["url"]] = old_post
+    fetched_urls = []
+
+    def recording_fetch(url):
+        fetched_urls.append(url)
+        return pages[url]
+
+    notes = []
+    failures = {}
+    collect.feed_source_stories(recording_fetch, feeds, NOW, 48, RecordingSleep(), notes, failures, SteppingClock(40))
+    assert fetched_urls == [feeds[0]["url"], feeds[1]["url"]]
+    assert notes == ["Blog 3 feed skipped: time limit for feeds reached", "Blog 4 feed skipped: time limit for feeds reached"]
+    assert failures == {"Blog 3": SKIPPED_FOR_TIME, "Blog 4": SKIPPED_FOR_TIME}
+
+
+def test_feed_source_stories_does_not_sleep_a_pause_that_would_cross_the_time_budget():
+    old_post = reddit_feed([("Old LLM post", "https://www.reddit.com/r/x/comments/old/", NOW - timedelta(hours=100), "<p>old</p>")])
+    first_subreddit = user_feed("r/a", "https://www.reddit.com/r/a/.rss")
+    second_subreddit = user_feed("r/b", "https://www.reddit.com/r/b/.rss")
+    pages = {first_subreddit["url"]: old_post, second_subreddit["url"]: old_post}
+    sleep = RecordingSleep()
+    notes = []
+    failures = {}
+    clock_readings = [collect.FEED_STEP_MAX_SECONDS - 4, 20, 10, 0]  # read from the end: start, before each feed, then the pause check
+    collect.feed_source_stories(pages.__getitem__, [first_subreddit, second_subreddit], NOW, 48, sleep, notes, failures, clock_readings.pop)
+    assert sleep.calls == []
+    assert notes == ["r/b feed skipped: time limit for feeds reached"]
+    assert failures == {"r/b": SKIPPED_FOR_TIME}
+
+
+def test_feed_source_stories_sleeps_pauses_that_fit_the_time_budget():
     old_post = reddit_feed([("Old LLM post", "https://www.reddit.com/r/x/comments/old/", NOW - timedelta(hours=100), "<p>old</p>")])
     subreddits = []
     pages = {}
-    for number in range(1, 16):
+    for number in range(1, 4):
         subreddit = user_feed(f"r/s{number}", f"https://www.reddit.com/r/s{number}/.rss")
         subreddits.append(subreddit)
         pages[subreddit["url"]] = old_post
     sleep = RecordingSleep()
     notes = []
     failures = {}
-    collect.feed_source_stories(pages.__getitem__, subreddits, NOW, 48, sleep, notes, failures)
-    assert sum(sleep.calls) <= collect.REDDIT_MAX_WAIT_SECONDS
-    assert sleep.calls == [5] * 12
-    assert notes == ["r/s14 feed skipped: Reddit wait limit reached", "r/s15 feed skipped: Reddit wait limit reached"]
+    collect.feed_source_stories(pages.__getitem__, subreddits, NOW, 48, sleep, notes, failures, SteppingClock(0))
+    assert sleep.calls == [5, 5]
+    assert notes == []
     assert failures == {}
 
 
-def test_feed_source_stories_skips_a_reddit_retry_past_the_budget():
-    first_subreddit = user_feed("r/a", "https://www.reddit.com/r/a/.rss")
-    second_subreddit = user_feed("r/b", "https://www.reddit.com/r/b/.rss")
+def test_collect_raises_when_every_feed_is_skipped_for_time(tmp_path):
+    feeds = [user_feed("First Blog", "https://first.example.com/feed.xml"), user_feed("Second Blog", "https://second.example.com/feed.xml")]
+    with pytest.raises(collect.EverySourceUnreadable) as raised:
+        collect.collect(tmp_path, RUN_DATE, NOW, 48, unreachable_page, read_source, settings=feeds_only_settings(), feeds=feeds,
+                        sleep=RecordingSleep(), clock=SteppingClock(100))
+    assert str(raised.value) == f"First Blog: {SKIPPED_FOR_TIME}; Second Blog: {SKIPPED_FOR_TIME}"
 
-    def always_429(url):
-        raise sources.SourceError("HTTP 429 from www.reddit.com", status=429)
 
-    sleep = RecordingSleep()
-    notes = []
-    failures = {}
-    collect.feed_source_stories(always_429, [first_subreddit, second_subreddit], NOW, 48, sleep, notes, failures)
-    assert sleep.calls == [30, 5]
-    assert notes == ["r/a feed unreadable: HTTP 429 from www.reddit.com", "r/b feed skipped: Reddit wait limit reached"]
-    assert failures == {"r/a": "HTTP 429 from www.reddit.com"}
+def test_collect_raises_when_one_feed_fails_and_the_other_is_skipped_for_time(tmp_path):
+    feeds = [user_feed("First Blog", "https://first.example.com/feed.xml"), user_feed("Second Blog", "https://second.example.com/feed.xml")]
+    with pytest.raises(collect.EverySourceUnreadable) as raised:
+        collect.collect(tmp_path, RUN_DATE, NOW, 48, unreachable_page, read_source, settings=feeds_only_settings(), feeds=feeds,
+                        sleep=RecordingSleep(), clock=SteppingClock(50))
+    assert str(raised.value) == f"First Blog: HTTP 503; Second Blog: {SKIPPED_FOR_TIME}"
+
+
+def test_collect_reads_feeds_with_the_short_feed_timeout_in_the_real_run(tmp_path, monkeypatch):
+    lab_feed = user_feed("Lab Blog", "https://lab.example.com/feed.xml")
+    requested = []
+
+    def recording_http_get(url, headers=None, timeout=30):
+        requested.append((url, timeout))
+        return rss_feed([])
+
+    monkeypatch.setattr(sources, "http_get", recording_http_get)
+    collect.collect(tmp_path, RUN_DATE, NOW, 48, None, read_source, settings=feeds_only_settings(), feeds=[lab_feed], sleep=RecordingSleep())
+    assert requested == [("https://lab.example.com/feed.xml", collect.FEED_FETCH_TIMEOUT_SECONDS)]

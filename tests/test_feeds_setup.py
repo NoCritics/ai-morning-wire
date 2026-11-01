@@ -167,7 +167,45 @@ def test_setup_warns_about_an_undated_feed(tmp_path, keep_answer, expected_count
     assert len(config.load_feeds(tmp_path)) == expected_count
 
 
-@pytest.mark.parametrize("bad_name", ["Hacker News", "Old One"])
+class RecordingPages:
+    def __init__(self):
+        self.requested = []
+
+    def __call__(self, url):
+        self.requested.append(url)
+        return DATED_FEED
+
+
+def test_setup_does_not_add_a_subreddit_that_differs_only_in_letter_case(tmp_path):
+    existing_file = (
+        '[[feed]]\nname = "r/LocalLLaMA"\nurl = "https://www.reddit.com/r/LocalLLaMA/.rss"\nai_only = true\nmax = 5\n'
+    )
+    (tmp_path / "feeds.toml").write_text(existing_file, encoding="utf-8")
+    pages = RecordingPages()
+    code = feeds.run_setup(tmp_path, ScriptedAsk(["", "localllama", ""]), Shown(), pages, Sleeps(), False)
+    assert code == 0
+    assert pages.requested == []
+    assert (tmp_path / "feeds.toml").read_text(encoding="utf-8") == existing_file
+
+
+@pytest.mark.parametrize("pasted_link", [
+    "https://old.example.com/feed",
+    "https://old.example.com/feed/",
+    "https://OLD.example.com/feed",
+    "http://www.old.example.com/feed",
+])
+def test_setup_refuses_a_link_that_is_already_in_the_feeds(tmp_path, pasted_link):
+    (tmp_path / "feeds.toml").write_text(EXISTING_FILE, encoding="utf-8")
+    pages = RecordingPages()
+    shown = Shown()
+    code = feeds.run_setup(tmp_path, ScriptedAsk(["", "", pasted_link, ""]), shown, pages, Sleeps(), False)
+    assert code == 0
+    assert pages.requested == []
+    assert "That feed is already in your feeds." in shown.text()
+    assert len(config.load_feeds(tmp_path)) == 2
+
+
+@pytest.mark.parametrize("bad_name", ["Hacker News", "Old One", "hacker news", "OLD one"])
 def test_setup_rejects_a_reserved_or_duplicate_name(tmp_path, bad_name):
     (tmp_path / "feeds.toml").write_text(EXISTING_FILE, encoding="utf-8")
     pages = {BLOG_URL: DATED_FEED}

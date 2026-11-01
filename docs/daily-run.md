@@ -24,6 +24,8 @@ Any step below that says "stop" means: run `<python> runstate.py failed <date> "
 
 `<python> collect.py --date <date>`
 
+Run it with the Bash tool's timeout set to 600000 (10 minutes), because collecting reads many pages one after another; with the default 120 seconds the run can be killed before it saves anything.
+
 Stories come from the sources enabled in `config.toml`; each record's `via` says which. A story whose source is already cited today or in an earlier digest is dropped and printed as a `note:`. If one source cannot be read, that is only a `note:`; mention it in the report.
 
 - **Exit code 2 (every enabled source unreadable):** stop with reason `every enabled source unreadable: <errors>`, where `<errors>` is only the part of collect.py's message after `collect failed: every enabled source unreadable:`, joined onto one line. The reason must start with exactly those words, because the watchdog retries the run once on that text.

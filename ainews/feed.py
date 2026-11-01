@@ -43,13 +43,26 @@ def local_name(tag):
     return tag.rsplit("}", 1)[-1]
 
 
+def namespace_of(tag):
+    if tag.startswith("{"):
+        return tag[1:].split("}", 1)[0]
+    return ""
+
+
 def child_elements(parent, name):
-    """Direct children whose tag, namespace ignored, is name."""
-    matches = []
+    """Direct children called name: those in the parent's own namespace first (none for RSS 2.0, the RSS 1.0 one for
+    RDF items, the Atom one for entries), then those in any other namespace, each group in document order."""
+    parent_namespace = namespace_of(parent.tag)
+    own_matches = []
+    other_matches = []
     for child in parent:
-        if isinstance(child.tag, str) and local_name(child.tag) == name:
-            matches.append(child)
-    return matches
+        if not isinstance(child.tag, str) or local_name(child.tag) != name:
+            continue
+        if namespace_of(child.tag) == parent_namespace:
+            own_matches.append(child)
+        else:
+            other_matches.append(child)
+    return own_matches + other_matches
 
 
 def child_text(parent, name):
