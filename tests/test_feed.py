@@ -1,6 +1,9 @@
+import xml.etree.ElementTree as ElementTree
 from datetime import datetime, timezone
 
-from ainews import feed
+import pytest
+
+from ainews import feed, sources
 
 FEED_XML = """<?xml version="1.0" encoding="UTF-8"?>
 <rss version="2.0"><channel><title>AlphaSignal</title>
@@ -83,3 +86,129 @@ def test_extract_citations_drops_links_back_to_alphasignal():
         '"https://www.alphasignal.ai/topic/llms"]}</script>'
     )
     assert feed.extract_citations(html_text) == ["https://github.com/o/r"]
+
+
+RSS_FEED = """<?xml version="1.0"?>
+<rss version="2.0" xmlns:content="http://purl.org/rss/1.0/modules/content/" xmlns:dc="http://purl.org/dc/elements/1.1/"><channel><title>My Blog</title>
+<item><title>Full</title><link>https://example.com/full</link><pubDate>Sun, 01 Nov 2026 08:00:00 GMT</pubDate><description>short</description><content:encoded><![CDATA[<p>long body</p>]]></content:encoded></item>
+<item><title>Brief</title><link>https://example.com/brief</link><dc:date>2026-11-01T09:30:00Z</dc:date><description>only description</description></item>
+<item><title>No link</title><pubDate>Sun, 01 Nov 2026 08:00:00 GMT</pubDate></item>
+</channel></rss>"""
+
+ATOM_FEED = """<?xml version="1.0"?>
+<feed xmlns="http://www.w3.org/2005/Atom"><title>/r/LocalLLaMA</title>
+<entry><title>With content</title><link rel="replies" href="https://example.com/replies"/><link rel="alternate" href="https://example.com/a"/><content type="html">&lt;p&gt;body&lt;/p&gt;</content><summary>sum</summary><published>2026-10-31T10:00:00+00:00</published><updated>2026-11-01T10:00:00+00:00</updated></entry>
+<entry><title>Only updated</title><link href="https://example.com/b"/><summary>sum only</summary><updated>2026-11-01T08:00:00+00:00</updated></entry>
+</feed>"""
+
+RDF_FEED = """<?xml version="1.0"?>
+<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns="http://purl.org/rss/1.0/" xmlns:dc="http://purl.org/dc/elements/1.1/">
+<channel><title>Old Style</title></channel>
+<item><title>One</title><link>https://example.com/1</link><description>first</description><dc:date>2026-11-01T07:00:00+00:00</dc:date></item>
+<item><title>Two</title><link>https://example.com/2</link><dc:date>2026-10-31T07:00:00Z</dc:date></item>
+</rdf:RDF>"""
+
+
+def test_parse_entries_reads_rss():
+    title, entries = feed.parse_entries(RSS_FEED)
+    assert title == "My Blog"
+    assert story_urls(entries) == ["https://example.com/full", "https://example.com/brief"]
+    assert entries[0]["title"] == "Full"
+    assert entries[0]["text_html"] == "<p>long body</p>"
+    assert entries[0]["published"] == datetime(2026, 11, 1, 8, 0, tzinfo=timezone.utc)
+    assert entries[1]["text_html"] == "only description"
+    assert entries[1]["published"] == datetime(2026, 11, 1, 9, 30, tzinfo=timezone.utc)
+
+
+def test_parse_entries_reads_atom():
+    title, entries = feed.parse_entries(ATOM_FEED)
+    assert title == "/r/LocalLLaMA"
+    assert story_urls(entries) == ["https://example.com/a", "https://example.com/b"]
+    assert entries[0]["text_html"] == "<p>body</p>"
+    assert entries[0]["published"] == datetime(2026, 10, 31, 10, 0, tzinfo=timezone.utc)
+    assert entries[1]["text_html"] == "sum only"
+    assert entries[1]["published"] == datetime(2026, 11, 1, 8, 0, tzinfo=timezone.utc)
+
+
+def test_parse_entries_reads_rdf():
+    title, entries = feed.parse_entries(RDF_FEED)
+    assert title == "Old Style"
+    assert story_urls(entries) == ["https://example.com/1", "https://example.com/2"]
+    assert entries[0]["text_html"] == "first"
+    assert entries[0]["published"] == datetime(2026, 11, 1, 7, 0, tzinfo=timezone.utc)
+    assert entries[1]["published"] == datetime(2026, 10, 31, 7, 0, tzinfo=timezone.utc)
+
+
+def test_parse_entries_rejects_html():
+    with pytest.raises(ElementTree.ParseError):
+        feed.parse_entries("<html><body>hi</body></html>")
+
+
+@pytest.mark.parametrize("bad_text", [
+    '<?xml version="1.0"?><!DOCTYPE x [<!ENTITY a "aaaa">]><rss/>',
+    "not xml",
+    "<note/>",
+])
+def test_parse_entries_rejects(bad_text):
+    with pytest.raises(ElementTree.ParseError):
+        feed.parse_entries(bad_text)
+
+
+def test_reddit_outside_link():
+    content = ('submitted by <a href="https://www.reddit.com/user/x">/u/x</a> <br/> '
+               '<span><a href="https://arxiv.org/abs/2610.1">[link]</a></span> '
+               '<span><a href="https://www.reddit.com/r/LocalLLaMA/comments/abc/">[comments]</a></span>')
+    assert feed.reddit_outside_link(content) == "https://arxiv.org/abs/2610.1"
+    assert feed.reddit_outside_link('<a href="https://x.org/">text post</a>') is None
+
+
+@pytest.mark.parametrize("url, expected", [
+    ("https://www.reddit.com/r/x/.rss", True),
+    ("https://old.reddit.com/r/x/.rss", True),
+    ("https://reddit.com/r/x/.rss", True),
+    ("https://notreddit.com/feed", False),
+    ("https://example.com/reddit.com", False),
+])
+def test_is_reddit(url, expected):
+    assert feed.is_reddit(url) is expected
+
+
+class FlakyFetch:
+    def __init__(self, failures):
+        self.failures = failures
+        self.calls = 0
+
+    def __call__(self, url):
+        self.calls += 1
+        if self.calls <= self.failures:
+            raise sources.SourceError("HTTP 429 Too Many Requests", status=429)
+        return "<rss/>"
+
+
+def test_fetch_feed_xml_paces_and_retries_reddit():
+    sleeps = []
+    xml_text = feed.fetch_feed_xml(FlakyFetch(failures=1), "https://www.reddit.com/r/x/.rss", sleeps.append, True)
+    assert xml_text == "<rss/>"
+    assert sleeps == [5, 30]
+
+
+def test_fetch_feed_xml_does_not_pause_for_the_first_reddit_request():
+    sleeps = []
+    feed.fetch_feed_xml(FlakyFetch(failures=0), "https://www.reddit.com/r/x/.rss", sleeps.append, False)
+    assert sleeps == []
+
+
+def test_fetch_feed_xml_reraises_429_from_other_hosts():
+    sleeps = []
+    with pytest.raises(sources.SourceError):
+        feed.fetch_feed_xml(FlakyFetch(failures=1), "https://example.com/feed.xml", sleeps.append, True)
+    assert sleeps == []
+
+
+def test_fetch_feed_xml_reraises_a_second_reddit_429():
+    sleeps = []
+    fetch_page = FlakyFetch(failures=2)
+    with pytest.raises(sources.SourceError):
+        feed.fetch_feed_xml(fetch_page, "https://www.reddit.com/r/x/.rss", sleeps.append, False)
+    assert fetch_page.calls == 2
+    assert sleeps == [30]

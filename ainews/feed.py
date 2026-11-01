@@ -2,12 +2,15 @@
 import json
 import re
 import xml.etree.ElementTree as ElementTree
-from datetime import timedelta, timezone
+from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
+from html.parser import HTMLParser
 
-from ainews import urls
+from ainews import sources, urls
 
 FEED_URL = "https://alphasignal.ai/feed.xml"
+REDDIT_PAUSE_SECONDS = 5
+REDDIT_RETRY_SECONDS = 30
 LD_JSON_BLOCK = re.compile(r'<script[^>]*type="application/ld\+json"[^>]*>(.*?)</script>', re.DOTALL)
 
 
@@ -34,6 +37,163 @@ def parse_feed(feed_xml):
             "published": parse_publish_time((item_element.findtext("pubDate") or "").strip()),
         })
     return stories
+
+
+def local_name(tag):
+    return tag.rsplit("}", 1)[-1]
+
+
+def child_elements(parent, name):
+    """Direct children whose tag, namespace ignored, is name."""
+    matches = []
+    for child in parent:
+        if isinstance(child.tag, str) and local_name(child.tag) == name:
+            matches.append(child)
+    return matches
+
+
+def child_text(parent, name):
+    """Text of the first direct child called name (markup inside it flattened), or "" when there is none."""
+    for child in child_elements(parent, name):
+        return "".join(child.itertext()).strip()
+    return ""
+
+
+def parse_any_time(text):
+    """An RFC 822 or ISO 8601 date as an aware datetime (naive means UTC), or None when unparseable."""
+    text = text.strip()
+    if text == "":
+        return None
+    published = parse_publish_time(text)
+    if published is not None:
+        return published
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    try:
+        published = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if published.tzinfo is None:
+        published = published.replace(tzinfo=timezone.utc)
+    return published
+
+
+def first_time(entry_element, names):
+    for name in names:
+        published = parse_any_time(child_text(entry_element, name))
+        if published is not None:
+            return published
+    return None
+
+
+def first_nonempty_text(entry_element, names):
+    for name in names:
+        text = child_text(entry_element, name)
+        if text != "":
+            return text
+    return ""
+
+
+def atom_link(entry_element):
+    for link_element in child_elements(entry_element, "link"):
+        if link_element.get("rel", "alternate") == "alternate":
+            return (link_element.get("href") or "").strip()
+    return ""
+
+
+def parse_entries(feed_xml):
+    """Feed title and entries in feed order (RSS 2.0, RSS 1.0/RDF or Atom): url, title, published, text_html.
+
+    Raises ElementTree.ParseError for non-XML, a DOCTYPE, or XML that is not a feed.
+    """
+    # A DOCTYPE is how entity-expansion attacks arrive, and a feed from the web has no need for one.
+    if "<!DOCTYPE" in feed_xml.upper():
+        raise ElementTree.ParseError("feed has a DOCTYPE")
+    root = ElementTree.fromstring(feed_xml)
+    root_name = local_name(root.tag)
+    entries = []
+    if root_name == "feed":
+        for entry_element in child_elements(root, "entry"):
+            url = atom_link(entry_element)
+            if url == "":
+                continue
+            entries.append({
+                "url": url,
+                "title": child_text(entry_element, "title"),
+                "published": first_time(entry_element, ("published", "updated")),
+                "text_html": first_nonempty_text(entry_element, ("content", "summary")),
+            })
+        return child_text(root, "title"), entries
+    if root_name not in ("rss", "RDF"):
+        raise ElementTree.ParseError("not an RSS or Atom feed")
+    title = ""
+    for element in root.iter():
+        if isinstance(element.tag, str) and local_name(element.tag) == "channel":
+            title = child_text(element, "title")
+            break
+    for element in root.iter():
+        if not isinstance(element.tag, str) or local_name(element.tag) != "item":
+            continue
+        url = child_text(element, "link")
+        if url == "":
+            continue
+        entries.append({
+            "url": url,
+            "title": child_text(element, "title"),
+            "published": first_time(element, ("pubDate", "date")),
+            "text_html": first_nonempty_text(element, ("encoded", "description")),
+        })
+    return title, entries
+
+
+class OutsideLinkFinder(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.current_href = None
+        self.current_text = ""
+        self.outside_link = None
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "a":
+            self.current_href = dict(attrs).get("href")
+            self.current_text = ""
+
+    def handle_data(self, data):
+        if self.current_href is not None:
+            self.current_text += data
+
+    def handle_endtag(self, tag):
+        if tag != "a" or self.current_href is None:
+            return
+        if self.current_text.strip() == "[link]" and self.outside_link is None:
+            self.outside_link = self.current_href
+        self.current_href = None
+
+
+def reddit_outside_link(text_html):
+    """The href of the anchor whose text is [link] in a Reddit feed entry, or None."""
+    finder = OutsideLinkFinder()
+    finder.feed(text_html)
+    return finder.outside_link
+
+
+def is_reddit(url):
+    host = urls.host_of(url)
+    return host == "reddit.com" or host.endswith(".reddit.com")
+
+
+def fetch_feed_xml(fetch_page, url, sleep, after_another_reddit_request):
+    """The feed's text. Reddit requests are spaced out, and a 429 from Reddit is retried once after a pause."""
+    on_reddit = is_reddit(url)
+    if on_reddit and after_another_reddit_request:
+        sleep(REDDIT_PAUSE_SECONDS)
+    try:
+        return fetch_page(url)
+    except sources.SourceError as error:
+        if not (on_reddit and error.status == 429):
+            raise
+    sleep(REDDIT_RETRY_SECONDS)
+    return fetch_page(url)
 
 
 def select_new_stories(stories, seen, now, since_hours):
