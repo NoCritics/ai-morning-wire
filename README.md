@@ -26,9 +26,9 @@ cd ai-morning-wire
 powershell -ExecutionPolicy Bypass -File setup.ps1
 ```
 
-Setup asks for the digest time (default 08:00), whether to also publish a private claude.ai page, and whether to turn on the opt-in sources or the browser fallback. Then it:
+Setup asks for the digest time (default 08:00), whether to also publish a private claude.ai page, and whether to turn on the opt-in sources or the browser fallback. It then asks about your own feeds: add a subreddit or paste a feed address, or remove one you added earlier. Then it:
 
-1. writes `config.toml` and `.claude/settings.local.json` (both kept out of git);
+1. writes `config.toml`, `feeds.toml` (when you added feeds) and `.claude/settings.local.json` (all kept out of git);
 2. shows the `Register-ScheduledTask` command and registers the task if you say yes;
 3. starts the first run.
 
@@ -57,6 +57,8 @@ This is a reading of each source's terms as of 2026-10-27, not legal advice. Rea
 - **Hacker News** (AI stories with 100+ points from the last 48 hours, through the Algolia HN Search API) and **Hugging Face Daily Papers** (public API): public APIs offered for this kind of use. On by default.
 - **AlphaSignal**, off by default. Its [terms](https://alphasignal.ai/terms) forbid "robot, spider, scraper, crawler, or other automated means" without written permission (section 6) and allow "personal, non-commercial use" (section 7.2). Its `robots.txt` allows all crawlers, with `ai-input=yes`. The collector reads its feed and fetches each article page for the citations, which is the automated access section 6 forbids.
 - **Telegram** (the public `t.me/s` previews of the channels in `telegram_channels`), off by default. Its [terms](https://telegram.org/tos) ban scraping, and its [AI scraping terms](https://telegram.org/tos/content-licensing) forbid "scraping, indexing, harvesting, aggregation or use of data" for AI without the content owners' explicit consent, with no personal-use exception. The collector scrapes the previews and passes each post's first line to the summarizer as a headline.
+- **Your own feeds** (`feeds.toml`), off unless you add one. Each feed is your choice and your responsibility: check its site's terms. The collector makes one feed request per feed per run, plus one fetch for each link of a story it picks.
+- **Reddit**, off unless you add a subreddit. This is a reading dated 2026-11-01. Reddit's [User Agreement](https://www.redditinc.com/policies/user-agreement) (effective July 1, 2026, section 7) forbids you to "Access, search, or collect data from the Services by any means (automated or otherwise) except as permitted in these Terms or in a separate agreement with Reddit", and adds "we conditionally grant permission to crawl the Services in accordance with the parameters set forth in our robots.txt file, but scraping the Services without Reddit's prior written consent is prohibited". Its [Data API Terms](https://www.redditinc.com/policies/data-api-terms) say commercial use needs "a separate agreement" (section 3.1). I could not read `robots.txt` (Reddit answered 403), so whether a feed request counts as permitted crawling is unverified. The collector makes one feed request per subreddit per run, with no login, and whether that is crawling or scraping is your call. Reddit also throttles unauthenticated feed requests, so a morning can miss a subreddit.
 - **Primary sources** (the pages the stories link to): fetched one page at a time, saved locally and quoted only as short facts with links. The digest is for your own reading and is never republished.
 - **Browser fallback**, off by default. It opens pages that block the collector (403/429/503, bot checks, JavaScript-only pages) in a real browser, which gets around bot protection, and tries WebFetch if that fails. With it off, blocked pages are skipped and logged.
 
@@ -81,6 +83,8 @@ Settings live in `config.toml`, which setup creates from [config.example.toml](c
 | `[sources] hacker_news_max`, `daily_papers_max` | `12`, `8` | Most stories per day from each. |
 
 You can edit `max_stories_per_day` and the `[sources]` table by hand at any time. Setup shows the terms warning when you turn on an opt-in source or the browser fallback.
+
+Your own feeds live in `feeds.toml`, which setup manages. Hand edits are fine; see [feeds.example.toml](feeds.example.toml). Without the file, nothing changes.
 
 ### What the unattended run is allowed to do
 
@@ -125,7 +129,7 @@ A second set covers dark mode (the page follows the system theme and has a toggl
 powershell -ExecutionPolicy Bypass -File uninstall.ps1
 ```
 
-It shows the `Unregister-ScheduledTask` command and removes the task if you say yes (`-TaskName <name>` for another name, `-Yes` to skip the question). It deletes no files: delete the folder yourself, including your `config.toml` and `data/`.
+It shows the `Unregister-ScheduledTask` command and removes the task if you say yes (`-TaskName <name>` for another name, `-Yes` to skip the question). It deletes no files: delete the folder yourself, including your `config.toml`, `feeds.toml` and `data/`.
 
 ## How it works
 
@@ -147,7 +151,7 @@ It shows the `Unregister-ScheduledTask` command and removes the task if you say 
 
 Planned, most likely first:
 
-- Your own sites or journals as sources.
+- Sites without a feed as sources.
 - The digest by email or to a channel of your choice.
 - An API edition (Python calling the Messages API, no terminal needed).
 - Mac and Linux.

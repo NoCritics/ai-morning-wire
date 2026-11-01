@@ -18,6 +18,7 @@ claude = ""
 task_name = "AI Morning Wire"
 
 [sources]
+# Your own RSS/Atom feeds live in feeds.toml, not here: see feeds.example.toml.
 # Hacker News: AI stories with 100+ points from the last 48 hours (on by default).
 hacker_news = true
 # Hugging Face Daily Papers (on by default).

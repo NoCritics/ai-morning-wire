@@ -24,7 +24,11 @@ TERMS_NOTE = (
 )
 # Draft wording: replaced with a researched reading of Reddit's terms before release.
 REDDIT_TERMS_WARNING = (
-    "DRAFT NOTICE: Reddit has its own terms for automated access; read them before you add a subreddit."
+    "Reddit's User Agreement (effective 2026-07-01, section 7, read 2026-11-01) forbids accessing or collecting data "
+    "from its services by automated means except as its terms or a separate agreement permit, conditionally allows "
+    "crawling within its robots.txt, and prohibits scraping without prior written consent. "
+    "I could not read robots.txt, so whether a feed request is permitted is unverified. "
+    "This tool makes one feed request per subreddit per run, with no login; whether that is allowed is your call."
 )
 REDDIT_THROTTLE_WARNING = (
     "Reddit throttles unauthenticated feed requests, so a morning can miss a subreddit."

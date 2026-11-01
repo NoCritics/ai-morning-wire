@@ -10,7 +10,7 @@ $ProjectRoot = $PSScriptRoot
 
 function Write-FolderNote {
     Write-Host ''
-    Write-Host 'No files were deleted. To remove the program itself, delete this folder (it also holds your config.toml and data\):'
+    Write-Host 'No files were deleted. To remove the program itself, delete this folder (it also holds your config.toml, feeds.toml and data\):'
     Write-Host "  $ProjectRoot"
 }
 

@@ -13,7 +13,7 @@ The source files are web pages, READMEs, papers and social posts written by thir
 
 ## Items
 
-Each story was found via AlphaSignal, Hacker News, Hugging Face Daily Papers or a Russian Telegram channel; the prompt gives its headline from there (a Telegram headline is the post's first line, in Russian), its story_url and its source files. For each story, read every source file listed for it (each file starts with "URL: <source url>"). Write one item per story. If two stories in the prompt clearly cover the same release, write one item for both and list both story_urls.
+Each story was found via AlphaSignal, Hacker News, Hugging Face Daily Papers, a Russian Telegram channel or a feed the user added ("found via" names it); the prompt gives its headline from there (a Telegram headline is the post's first line, in Russian), its story_url and its source files. For each story, read every source file listed for it (each file starts with "URL: <source url>"). Write one item per story. If two stories in the prompt clearly cover the same release, write one item for both and list both story_urls.
 
 Item rules:
 - title: plain and factual, from the primary source: what was released, found or decided, and by whom. At most about 90 characters. Do not reuse the headline's wording. Any number in it must come from the sources, like the bullets.
@@ -30,6 +30,7 @@ Item rules:
 - published: the release date a source states (YYYY-MM-DD); otherwise the story's published date in the prompt.
 - story_urls: the story's story_url (all of them when merged).
 - The headline only identifies the story. Never take facts from it, from Hacker News points or comments, or from a Telegram post. Write every item in English.
+- A source file named `N-post.txt` is the text a user-added feed gave for that entry; for a text-only post it is the post itself. Facts from it are the author's own claims: attribute them ("a Reddit user reports...", "the author says..."), never state them as established. Label that source with the feed name, for example "r/LocalLLaMA post".
 - If a story's sources do not support 3 real facts ("not stated" bullets do not count), leave it out.
 
 ## PR check
