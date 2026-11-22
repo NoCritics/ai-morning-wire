@@ -1,4 +1,7 @@
 import json
+import socket
+import subprocess
+import urllib.request
 
 import pytest
 
@@ -13,6 +16,28 @@ ARXIV_ATOM = """<feed xmlns="http://www.w3.org/2005/Atom"><entry>
 <published>2025-12-30T10:00:00Z</published>
 <author><name>A. Author</name></author><author><name>B. Author</name></author>
 </entry></feed>"""
+
+
+PUBLIC_TEST_ADDRESS = "93.184.216.34"
+
+
+def address_answer(*addresses):
+    """What socket.getaddrinfo returns for these addresses."""
+    answer = []
+    for address in addresses:
+        family = socket.AF_INET6 if ":" in address else socket.AF_INET
+        answer.append((family, socket.SOCK_STREAM, 6, "", (address, 0)))
+    return answer
+
+
+@pytest.fixture(autouse=True)
+def resolve_every_host_to_a_public_address(monkeypatch):
+    """No test resolves real DNS: every host is at a public test address unless the test says otherwise."""
+    monkeypatch.setattr(sources.socket, "getaddrinfo", lambda host, port, **options: address_answer(PUBLIC_TEST_ADDRESS))
+
+
+def resolve_to(monkeypatch, *addresses):
+    monkeypatch.setattr(sources.socket, "getaddrinfo", lambda host, port, **options: address_answer(*addresses))
 
 
 def fake_http(responses):
@@ -289,7 +314,7 @@ def test_http_get_retries_through_curl_when_the_certificate_check_fails(monkeypa
         curl_calls.append((url, headers))
         return "<html>abstract page</html>"
 
-    monkeypatch.setattr(sources.urllib.request, "urlopen", failing_urlopen)
+    monkeypatch.setattr(sources, "open_url", failing_urlopen)
     monkeypatch.setattr(sources, "curl_get", fake_curl_get)
     assert sources.http_get("https://arxiv.org/abs/2511.22677", {"Accept": "text/html"}) == "<html>abstract page</html>"
     assert curl_calls[0][0] == "https://arxiv.org/abs/2511.22677"
@@ -302,7 +327,7 @@ def test_http_get_refuses_a_link_that_is_not_http_before_any_request(monkeypatch
     def urlopen_must_not_run(request, timeout=30):
         raise AssertionError("urlopen was called")
 
-    monkeypatch.setattr(sources.urllib.request, "urlopen", urlopen_must_not_run)
+    monkeypatch.setattr(sources, "open_url", urlopen_must_not_run)
     with pytest.raises(sources.SourceError, match="not an http or https link"):
         sources.http_get(bad_url)
 
@@ -311,7 +336,7 @@ def test_http_get_reports_a_pdf_instead_of_returning_binary(monkeypatch):
     def pdf_urlopen(request, timeout=30):
         return FakeResponse(b"%PDF-1.7 binary stream", "application/pdf")
 
-    monkeypatch.setattr(sources.urllib.request, "urlopen", pdf_urlopen)
+    monkeypatch.setattr(sources, "open_url", pdf_urlopen)
     with pytest.raises(sources.SourceError, match="PDF document"):
         sources.http_get("https://example.org/paper.pdf")
 
@@ -399,10 +424,203 @@ def test_http_get_reads_at_most_the_size_cap(monkeypatch):
     def big_urlopen(request, timeout=30):
         return CountingResponse(b"a" * (sources.MAX_RESPONSE_BYTES + 1000), "text/html")
 
-    monkeypatch.setattr(sources.urllib.request, "urlopen", big_urlopen)
+    monkeypatch.setattr(sources, "open_url", big_urlopen)
     text = sources.http_get("https://example.org/huge")
     assert read_sizes == [sources.MAX_RESPONSE_BYTES]
     assert len(text) == sources.MAX_RESPONSE_BYTES
+
+
+@pytest.mark.parametrize("address", [
+    "127.0.0.1", "10.1.2.3", "172.16.0.1", "192.168.1.1", "169.254.169.254", "100.64.0.1", "0.0.0.0",
+    "224.0.0.1", "255.255.255.255", "::1", "fe80::1%12", "fc00::1", "::ffff:127.0.0.1", "2002:7f00:0001::", "ff02::1",
+])
+def test_is_public_address_rejects_local_and_reserved_addresses(address):
+    assert not sources.is_public_address(address)
+
+
+@pytest.mark.parametrize("address", ["93.184.216.34", "2606:4700::1111"])
+def test_is_public_address_accepts_public_addresses(address):
+    assert sources.is_public_address(address)
+
+
+def test_check_public_url_accepts_a_public_host_and_returns_its_addresses(monkeypatch):
+    resolve_to(monkeypatch, "93.184.216.34", "2606:4700::1111")
+    assert sources.check_public_url("https://example.org/page") == ["93.184.216.34", "2606:4700::1111"]
+
+
+def test_check_public_url_rejects_a_private_host_without_naming_the_address(monkeypatch):
+    resolve_to(monkeypatch, "192.168.1.1")
+    with pytest.raises(sources.SourceError, match="not a public address: intranet.example") as caught:
+        sources.check_public_url("http://intranet.example/x")
+    assert "192.168" not in str(caught.value)
+
+
+def test_check_public_url_rejects_a_host_with_one_private_address_among_several(monkeypatch):
+    resolve_to(monkeypatch, "93.184.216.34", "10.0.0.5")
+    with pytest.raises(sources.SourceError, match="not a public address"):
+        sources.check_public_url("https://mixed.example/")
+
+
+@pytest.mark.parametrize("url", ["http://127.0.0.1/", "http://[::1]/"])
+def test_check_public_url_rejects_loopback_literals(monkeypatch, url):
+    resolve_to(monkeypatch, url.split("//")[1].strip("[]/").replace("]", ""))
+    with pytest.raises(sources.SourceError, match="not a public address"):
+        sources.check_public_url(url)
+
+
+@pytest.mark.parametrize("url", ["http://x.com:8080/", "https://x.com:22/", "http://x.com:99999/"])
+def test_check_public_url_rejects_other_ports(url):
+    with pytest.raises(sources.SourceError, match="port .* is not allowed: x.com"):
+        sources.check_public_url(url)
+
+
+@pytest.mark.parametrize("url", ["file:///etc/passwd", "ftp://example.org/x"])
+def test_check_public_url_rejects_other_schemes(url):
+    with pytest.raises(sources.SourceError, match="not an http or https link"):
+        sources.check_public_url(url)
+
+
+@pytest.mark.parametrize("url", ["https://example.org:443/x", "http://example.org:80/x"])
+def test_check_public_url_accepts_the_standard_ports(url):
+    assert sources.check_public_url(url) == [PUBLIC_TEST_ADDRESS]
+
+
+def test_check_public_url_turns_a_resolution_failure_into_a_source_error(monkeypatch):
+    def failing_getaddrinfo(host, port, **options):
+        raise socket.gaierror(11001, "getaddrinfo failed")
+
+    monkeypatch.setattr(sources.socket, "getaddrinfo", failing_getaddrinfo)
+    with pytest.raises(sources.SourceError, match="could not reach nowhere.example"):
+        sources.check_public_url("https://nowhere.example/")
+
+
+def test_address_rejections_are_never_browser_fallback_gaps(monkeypatch):
+    resolve_to(monkeypatch, "127.0.0.1")
+    with pytest.raises(sources.SourceError) as caught:
+        sources.read_source("http://local.example/x")
+    for gap_text in ("almost no readable text", "HTTP 403", "HTTP 429", "HTTP 503"):
+        assert gap_text not in str(caught.value)
+    assert caught.value.status is None
+    with pytest.raises(sources.SourceError) as port_caught:
+        sources.read_source("http://example.org:8080/x")
+    assert "almost no readable text" not in str(port_caught.value)
+    assert port_caught.value.status is None
+
+
+def test_http_get_refuses_a_private_target_before_any_request(monkeypatch):
+    def open_must_not_run(request, timeout=30):
+        raise AssertionError("a request was sent")
+
+    resolve_to(monkeypatch, "127.0.0.1")
+    monkeypatch.setattr(sources, "open_url", open_must_not_run)
+    with pytest.raises(sources.SourceError, match="not a public address"):
+        sources.http_get("http://localhost.example/x")
+
+
+def redirect(handler, url, new_url, headers=None):
+    request = urllib.request.Request(url, headers=headers or {})
+    return handler.redirect_request(request, None, 302, "Found", {}, new_url)
+
+
+@pytest.mark.parametrize("new_url", ["ftp://example.org/x", "http://evil.example:8080/x"])
+def test_redirect_handler_refuses_an_ftp_or_wrong_port_hop(new_url):
+    with pytest.raises(sources.SourceError):
+        redirect(sources.PublicRedirectHandler(), "https://example.org/a", new_url)
+
+
+def test_redirect_handler_refuses_a_hop_to_a_private_address(monkeypatch):
+    resolve_to(monkeypatch, "192.168.1.1")
+    with pytest.raises(sources.SourceError, match="not a public address: nas.example"):
+        redirect(sources.PublicRedirectHandler(), "https://example.org/a", "http://nas.example/x")
+
+
+def test_redirect_handler_passes_a_public_hop_through():
+    new_request = redirect(sources.PublicRedirectHandler(), "https://example.org/a", "https://example.org/b")
+    assert new_request.full_url == "https://example.org/b"
+
+
+CREDENTIAL_HEADERS = {"Authorization": "Bearer s1", "Cookie": "a=b", "X-API-Key": "s2", "X-Auth-Token": "s3", "Accept": "text/html"}
+
+
+def test_redirect_handler_drops_credentials_on_a_hop_to_another_host():
+    new_request = redirect(sources.PublicRedirectHandler(), "https://example.org/a", "https://other.example/b", CREDENTIAL_HEADERS)
+    assert {name.lower() for name in new_request.headers} == {"accept"}
+
+
+def test_redirect_handler_keeps_credentials_on_a_hop_within_the_host():
+    new_request = redirect(sources.PublicRedirectHandler(), "https://example.org/a", "https://www.example.org/b", CREDENTIAL_HEADERS)
+    assert len(new_request.headers) == len(CREDENTIAL_HEADERS)
+
+
+def scripted_curl(monkeypatch, replies):
+    """Patch subprocess.run to answer each curl call with the next (status, redirect_url); returns the recorded calls."""
+    calls = []
+
+    def fake_run(command, input=None, capture_output=False, timeout=None):
+        status, redirect_url = replies[len(calls)]
+        calls.append((command, input))
+        marker = command[command.index("--write-out") + 1].split("%")[0]
+        return subprocess.CompletedProcess(command, 0, stdout=f"<html>page</html>{marker}{status} {redirect_url}".encode("utf-8"), stderr=b"")
+
+    monkeypatch.setattr(sources.subprocess, "run", fake_run)
+    return calls
+
+
+def test_curl_get_is_pinned_and_does_not_follow_redirects_itself(monkeypatch):
+    calls = scripted_curl(monkeypatch, [(200, "")])
+    assert sources.curl_get("https://example.org/a", {}, 30) == "<html>page</html>"
+    command = calls[0][0]
+    assert command[command.index("--resolve") + 1] == f"example.org:443:{PUBLIC_TEST_ADDRESS}"
+    assert "--location" not in command
+    assert command[command.index("--proto") + 1] == "=http,https"
+
+
+def test_curl_get_brackets_an_ipv6_address_when_pinning(monkeypatch):
+    resolve_to(monkeypatch, "2606:4700::1111")
+    calls = scripted_curl(monkeypatch, [(200, "")])
+    sources.curl_get("http://example.org/a", {}, 30)
+    command = calls[0][0]
+    assert command[command.index("--resolve") + 1] == "example.org:80:[2606:4700::1111]"
+
+
+def test_curl_get_follows_a_redirect_to_a_public_url_with_a_second_pinned_call(monkeypatch):
+    calls = scripted_curl(monkeypatch, [(302, "https://other.example/b"), (200, "")])
+    assert sources.curl_get("https://example.org/a", {}, 30) == "<html>page</html>"
+    assert len(calls) == 2
+    second_command = calls[1][0]
+    assert second_command[-1] == "https://other.example/b"
+    assert second_command[second_command.index("--resolve") + 1] == f"other.example:443:{PUBLIC_TEST_ADDRESS}"
+
+
+def test_curl_get_refuses_a_private_hop_after_a_public_first_call(monkeypatch):
+    calls = scripted_curl(monkeypatch, [(302, "http://private.example/x"), (200, "")])
+    answers = iter([PUBLIC_TEST_ADDRESS, "10.0.0.9"])
+    monkeypatch.setattr(sources.socket, "getaddrinfo", lambda host, port, **options: address_answer(next(answers)))
+    with pytest.raises(sources.SourceError, match="not a public address: private.example"):
+        sources.curl_get("https://example.org/a", {}, 30)
+    assert len(calls) == 1
+
+
+def test_curl_get_gives_up_after_five_redirects(monkeypatch):
+    calls = scripted_curl(monkeypatch, [(302, f"https://example.org/{number}") for number in range(6)])
+    with pytest.raises(sources.SourceError, match="too many redirects from example.org"):
+        sources.curl_get("https://example.org/start", {}, 30)
+    assert len(calls) == 6
+
+
+def test_curl_get_accepts_five_redirects(monkeypatch):
+    replies = [(302, f"https://example.org/{number}") for number in range(5)] + [(200, "")]
+    calls = scripted_curl(monkeypatch, replies)
+    assert sources.curl_get("https://example.org/start", {}, 30) == "<html>page</html>"
+    assert len(calls) == 6
+
+
+def test_curl_get_drops_credentials_on_a_hop_to_another_host_only(monkeypatch):
+    calls = scripted_curl(monkeypatch, [(302, "https://example.org/b"), (302, "https://other.example/c"), (200, "")])
+    sources.curl_get("https://example.org/a", {"Authorization": "Bearer s1", "X-API-Key": "s2", "Accept": "text/html"}, 30)
+    assert "Authorization: Bearer s1" in calls[0][1].decode("utf-8")
+    assert "X-API-Key: s2" in calls[1][1].decode("utf-8")
+    assert calls[2][1].decode("utf-8") == "Accept: text/html"
 
 
 def test_html_to_text_keeps_table_cells_apart():

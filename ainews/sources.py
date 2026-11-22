@@ -1,8 +1,11 @@
 """Read a primary source as raw text, choosing the most direct route for each kind of link."""
 import http.client
+import ipaddress
 import json
 import os
 import re
+import secrets
+import socket
 import ssl
 import subprocess
 import urllib.error
@@ -18,6 +21,9 @@ USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) ai-morning-wire/1.0"
 MAX_SOURCE_CHARS = 40000
 MAX_RESPONSE_BYTES = 5 * 1024 * 1024  # a longer page is cut here, long before the text is cut to MAX_SOURCE_CHARS
 MIN_PAGE_TEXT_CHARS = 200
+ALLOWED_PORTS = (80, 443)
+MAX_REDIRECTS = 5
+NAT64_PREFIX = ipaddress.ip_network("64:ff9b::/96")
 PDF_MESSAGE = "PDF document, not readable as text"
 BOT_CHECK_MARKERS = (
     "just a moment", "verify you are human", "access denied", "enable javascript and cookies",
@@ -54,38 +60,149 @@ def is_pdf(body, content_type):
     return content_type == "application/pdf" or body[:5] == b"%PDF-"
 
 
-def curl_get(url, headers, timeout):
-    """Fetch with the system curl, which on Windows uses the OS TLS stack and its certificate store."""
-    header_lines = []
-    for name, value in headers.items():
-        header_lines.append(f"{name}: {value}")
-    command = ["curl", "--silent", "--show-error", "--location", "--fail", "--max-time", str(timeout), "--max-filesize", str(MAX_RESPONSE_BYTES), "--header", "@-", url]
+def is_public_address(address_text):
+    """True for an address on the public internet. Private, loopback, link-local, reserved, shared (100.64/10),
+    unspecified and multicast addresses are not, and neither is an IPv6 address that wraps one of those."""
     try:
-        completed = subprocess.run(
-            command,
-            input="\n".join(header_lines).encode("utf-8"),  # on stdin so keys never appear in the process list
-            capture_output=True,
-            timeout=timeout + 10,
-        )
-    except (OSError, subprocess.TimeoutExpired) as error:
-        raise SourceError(f"curl could not run for {urlsplit(url).netloc}: {error}") from None
-    if completed.returncode != 0:
-        raise SourceError(f"curl could not fetch {urlsplit(url).netloc}: {completed.stderr.decode('utf-8', errors='replace').strip()[:200]}")
-    if is_pdf(completed.stdout, ""):
-        raise SourceError(PDF_MESSAGE)
-    return completed.stdout.decode("utf-8", errors="replace")
+        address = ipaddress.ip_address(address_text.split("%", 1)[0])  # drop an IPv6 scope id such as %12
+    except ValueError:
+        return False
+    addresses_to_check = [address]
+    if address.version == 6:
+        if address.ipv4_mapped is not None:
+            addresses_to_check = [address.ipv4_mapped]
+        elif address.sixtofour is not None:
+            addresses_to_check = [address.sixtofour]
+        elif address.teredo is not None:
+            addresses_to_check = list(address.teredo)  # the Teredo server and the client behind it
+        elif address in NAT64_PREFIX:
+            addresses_to_check = [ipaddress.IPv4Address(int(address) & 0xFFFFFFFF)]
+    for checked_address in addresses_to_check:
+        if not checked_address.is_global or checked_address.is_multicast:
+            return False
+    return True
 
 
-def http_get(url, headers=None, timeout=30):
+def check_public_url(url):
+    """Raise SourceError unless url may be fetched: an http or https link on port 80 or 443 whose host
+    resolves only to public addresses. Returns the checked addresses, which curl_get pins itself to.
+
+    A link into this PC or the local network would make the collector send a request there and save the
+    reply as a source. http_get checks the address and urllib then resolves the host again on its own, so a
+    host that answers differently the second time is a residual risk there; curl_get has no such gap."""
     if not urls.is_web_url(url):
         # A file: link would read a local file, and on Windows file:////host/... opens an SMB connection.
         raise SourceError(f"not an http or https link: {url[:100]!r}")
+    parts = urlsplit(url)
+    host = parts.hostname
+    if host is None or host == "":
+        raise SourceError(f"not an http or https link: {url[:100]!r}")
+    default_port = 443 if parts.scheme == "https" else 80
+    try:
+        port = parts.port
+    except ValueError:
+        raise SourceError(f"port {parts.netloc.rpartition(':')[2]} is not allowed: {host}") from None
+    if port is not None and port not in ALLOWED_PORTS:
+        raise SourceError(f"port {port} is not allowed: {host}")
+    try:
+        found = socket.getaddrinfo(host, port or default_port, type=socket.SOCK_STREAM)
+    except OSError as error:
+        raise SourceError(f"could not reach {host}: {error}") from None
+    checked_addresses = []
+    for found_entry in found:
+        address_text = found_entry[4][0]
+        if not is_public_address(address_text):
+            raise SourceError(f"not a public address: {host}")
+        if address_text not in checked_addresses:
+            checked_addresses.append(address_text)
+    if len(checked_addresses) == 0:
+        raise SourceError(f"could not reach {host}: no address found")
+    return checked_addresses
+
+
+def is_credential_header(name):
+    lowered_name = name.lower()
+    return lowered_name in ("authorization", "proxy-authorization", "cookie") or "key" in lowered_name or "token" in lowered_name
+
+
+class PublicRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Follows a redirect only when its target passes check_public_url, which also rejects ftp: and other schemes.
+    A hop to another host does not carry the request's credential headers along."""
+
+    def redirect_request(self, request, response_file, code, message, headers, new_url):
+        check_public_url(new_url)
+        new_request = super().redirect_request(request, response_file, code, message, headers, new_url)
+        if new_request is None or urls.host_of(new_url) == urls.host_of(request.full_url):
+            return new_request
+        for header_name in list(new_request.headers):
+            if is_credential_header(header_name):
+                del new_request.headers[header_name]
+        for header_name in list(new_request.unredirected_hdrs):
+            if is_credential_header(header_name):
+                del new_request.unredirected_hdrs[header_name]
+        return new_request
+
+
+public_opener = urllib.request.build_opener(PublicRedirectHandler())
+
+
+def open_url(request, timeout):
+    return public_opener.open(request, timeout=timeout)
+
+
+def curl_get(url, headers, timeout):
+    """Fetch with the system curl, which on Windows uses the OS TLS stack and its certificate store.
+
+    curl is pinned to the addresses checked by check_public_url, and redirects are followed here, one checked hop at a time."""
+    header_lines = []
+    for name, value in headers.items():
+        header_lines.append(f"{name}: {value}")
+    end_marker = f"--curl-end-{secrets.token_hex(8)}--"
+    for _ in range(MAX_REDIRECTS + 1):
+        parts = urlsplit(url)
+        host = parts.hostname
+        checked_address = check_public_url(url)[0]
+        if ":" in checked_address:
+            checked_address = f"[{checked_address}]"
+        pinned_host = f"{host}:{parts.port or (443 if parts.scheme == 'https' else 80)}:{checked_address}"
+        command = [
+            "curl", "--silent", "--show-error", "--fail", "--proto", "=http,https", "--max-time", str(timeout),
+            "--max-filesize", str(MAX_RESPONSE_BYTES), "--resolve", pinned_host,
+            "--write-out", f"\n{end_marker}%{{http_code}} %{{redirect_url}}", "--header", "@-", url,
+        ]
+        try:
+            completed = subprocess.run(
+                command,
+                input="\n".join(header_lines).encode("utf-8"),  # on stdin so keys never appear in the process list
+                capture_output=True,
+                timeout=timeout + 10,
+            )
+        except (OSError, subprocess.TimeoutExpired) as error:
+            raise SourceError(f"curl could not run for {parts.netloc}: {error}") from None
+        if completed.returncode != 0:
+            raise SourceError(f"curl could not fetch {parts.netloc}: {completed.stderr.decode('utf-8', errors='replace').strip()[:200]}")
+        body, found_marker, trailer = completed.stdout.rpartition(f"\n{end_marker}".encode("utf-8"))
+        if found_marker == b"":
+            body = completed.stdout
+        status_text, _, redirect_url = trailer.decode("utf-8", errors="replace").partition(" ")
+        if not (status_text.startswith("3") and redirect_url.strip() != ""):
+            if is_pdf(body, ""):
+                raise SourceError(PDF_MESSAGE)
+            return body.decode("utf-8", errors="replace")
+        if urls.host_of(redirect_url.strip()) != urls.host_of(url):
+            header_lines = [line for line in header_lines if not is_credential_header(line.split(":", 1)[0])]
+        url = redirect_url.strip()
+    raise SourceError(f"too many redirects from {urlsplit(url).netloc}")
+
+
+def http_get(url, headers=None, timeout=30):
+    check_public_url(url)
     request_headers = {"User-Agent": USER_AGENT}
     if headers:
         request_headers.update(headers)
     request = urllib.request.Request(url, headers=request_headers)
     try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
+        with open_url(request, timeout) as response:
             body = response.read(MAX_RESPONSE_BYTES)
             content_type = response.headers.get_content_type()
             charset = response.headers.get_content_charset() or "utf-8"
