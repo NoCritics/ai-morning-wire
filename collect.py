@@ -62,7 +62,7 @@ def new_record(story, slug, via):
 
 def unique_slug(slug, used_slugs):
     """The slug as lower-case letters, digits and hyphens cut to MAX_SLUG_LENGTH, with -2, -3, ... added (still within
-    the limit) when another story already has it. Slugs name folders, and an AlphaSignal slug comes from a feed URL."""
+    the limit) when another story already has it. Slugs name folders, and an AlphaSignal slug comes from a sitemap URL."""
     slug = urls.slugify(slug, MAX_SLUG_LENGTH)
     if slug == "":
         slug = "story"
@@ -314,29 +314,34 @@ def collect(root, run_date, now, since_hours, fetch_page=None, read_source=None,
     alphasignal_stories = []
     if settings["alphasignal"]:
         try:
-            alphasignal_stories = feed.select_new_stories(feed.parse_feed(fetch_page(feed.FEED_URL)), seen, now, since_hours)
+            alphasignal_stories = feed.select_new_stories(feed.parse_sitemap(fetch_page(feed.SITEMAP_URL)), seen, now, since_hours)
         except (sources.SourceError, ElementTree.ParseError) as error:
-            notes.append(f"{ALPHASIGNAL} feed unreadable: {error}")
+            notes.append(f"{ALPHASIGNAL} sitemap unreadable: {error}")
             failures[ALPHASIGNAL] = str(error)
     for story in alphasignal_stories:  # the article page, which lists the sources, is read only if the cap reaches the story
-        story_path_parts = sources.path_parts(story["url"])
-        slug_source = story["title"]  # a link without a path, like https://alphasignal.ai/?p=123, has no last part to use
-        if story_path_parts:
-            slug_source = story_path_parts[-1]
-        record = new_record(story, unique_slug(slug_source, used_slugs), ALPHASIGNAL)
+        record = new_record(story, unique_slug(sources.path_parts(story["url"])[-1], used_slugs), ALPHASIGNAL)
         candidates.append((record, None, None))
     skip_notes = []
 
     def resolve_alphasignal_candidate(candidate):
         record = candidate[0]
         try:
-            citation_urls = feed.extract_citations(fetch_page(record["story_url"]))
+            article_html = fetch_page(record["story_url"])
+            citation_urls = feed.extract_citations(article_html)
+            headline, published = feed.article_headline_and_date(article_html)
         except sources.SourceError as error:
             skip_notes.append(f"{ALPHASIGNAL} story skipped, article page unreadable: {error}: {record['headline']}")
             return None
         except Exception as error:
             skip_notes.append(f"{ALPHASIGNAL} story skipped, article page unreadable: {unexpected_error_text(error)}: {record['headline']}")
             return None
+        if published is not None and published < now - timedelta(hours=since_hours):  # a lastmod moves when an article is edited
+            skip_notes.append(f"{ALPHASIGNAL} story skipped, published before the window: {record['headline']}")
+            return None
+        if headline is not None:
+            record["headline"] = headline
+        if published is not None:
+            record["published"] = published.date().isoformat()
         if len(citation_urls) == 0:
             skip_notes.append(f"{ALPHASIGNAL} story skipped, article lists no sources: {record['headline']}")
             return None

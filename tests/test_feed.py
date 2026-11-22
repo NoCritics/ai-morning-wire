@@ -5,15 +5,15 @@ import pytest
 
 from ainews import feed, sources
 
-FEED_XML = """<?xml version="1.0" encoding="UTF-8"?>
-<rss version="2.0"><channel><title>AlphaSignal</title>
-<item><title>Newest story</title><link>https://alphasignal.ai/news/newest</link><pubDate>Sun, 04 Oct 2026 16:01:43 GMT</pubDate></item>
-<item><title>Older story</title><link>https://alphasignal.ai/news/older</link><pubDate>Sat, 03 Oct 2026 09:00:00 GMT</pubDate></item>
-<item><title>Undated story</title><link>https://alphasignal.ai/news/undated</link><pubDate>sometime</pubDate></item>
-<item><title>Offset story</title><link>https://alphasignal.ai/news/offset</link><pubDate>Sun, 04 Oct 2026 10:00:00 -0000</pubDate></item>
-<item><title>Stale story</title><link>https://alphasignal.ai/news/stale</link><pubDate>Wed, 30 Sep 2026 08:02:42 GMT</pubDate></item>
-<item><title>No link</title><pubDate>Sun, 04 Oct 2026 11:00:00 GMT</pubDate></item>
-</channel></rss>"""
+SITEMAP_XML = """<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+<url><loc>https://alphasignal.ai/news/newest-story</loc><lastmod>2026-10-04T16:01:43Z</lastmod></url>
+<url><loc>https://alphasignal.ai/news/older_story</loc><lastmod>2026-10-03T09:00:00Z</lastmod></url>
+<url><loc>https://alphasignal.ai/news/undated</loc></url>
+<url><loc>https://alphasignal.ai/news/offset</loc><lastmod>2026-10-04T12:00:00+02:00</lastmod></url>
+<url><loc>https://alphasignal.ai/news/stale</loc><lastmod>2026-09-30T08:02:42Z</lastmod></url>
+<url><lastmod>2026-10-04T11:00:00Z</lastmod></url>
+</urlset>"""
 NOW = datetime(2026, 10, 4, 22, 0, tzinfo=timezone.utc)
 
 ARTICLE_HTML = """<html><head>
@@ -30,28 +30,126 @@ def story_urls(stories):
     return urls
 
 
-def test_parse_feed_reads_every_item():
-    stories = feed.parse_feed(FEED_XML)
+def test_parse_sitemap_reads_every_news_entry_in_order():
+    stories = feed.parse_sitemap(SITEMAP_XML)
     assert story_urls(stories) == [
-        "https://alphasignal.ai/news/newest",
-        "https://alphasignal.ai/news/older",
+        "https://alphasignal.ai/news/newest-story",
+        "https://alphasignal.ai/news/older_story",
         "https://alphasignal.ai/news/undated",
         "https://alphasignal.ai/news/offset",
         "https://alphasignal.ai/news/stale",
     ]
     assert stories[0]["title"] == "Newest story"
+    assert stories[1]["title"] == "Older story"
     assert stories[0]["published"] == datetime(2026, 10, 4, 16, 1, 43, tzinfo=timezone.utc)
     assert stories[2]["published"] is None
     assert stories[3]["published"] == datetime(2026, 10, 4, 10, 0, tzinfo=timezone.utc)
 
 
+def sitemap_of(*locs):
+    entries = ""
+    for loc in locs:
+        entries += f"<url><loc>{loc}</loc><lastmod>2026-10-04T12:00:00Z</lastmod></url>"
+    return f'<?xml version="1.0"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">{entries}</urlset>'
+
+
+def test_parse_sitemap_keeps_only_alphasignal_news_articles():
+    stories = feed.parse_sitemap(sitemap_of(
+        "https://alphasignal.ai/news/keep-me",
+        "https://alphasignal.ai/paper/x",
+        "https://alphasignal.ai/repo/x",
+        "https://alphasignal.ai/model/x",
+        "https://alphasignal.ai/deep_dive/x",
+        "https://alphasignal.ai/news/",
+        "https://alphasignal.ai/news",
+        "https://alphasignal.ai/news/a/b",
+        "https://alphasignal.ai/?p=123",
+        "https://example.com/news/other-host",
+        "https://alphasignal.ai.example.com/news/lookalike",
+        "https://alphasignal.ai/news/keep-me-too",
+    ))
+    assert story_urls(stories) == ["https://alphasignal.ai/news/keep-me", "https://alphasignal.ai/news/keep-me-too"]
+
+
+def test_parse_sitemap_reads_lastmod_in_every_form_and_gives_none_for_a_bad_one():
+    sitemap_xml = (
+        '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'
+        "<url><loc>https://alphasignal.ai/news/z</loc><lastmod>2026-10-04T12:00:00Z</lastmod></url>"
+        "<url><loc>https://alphasignal.ai/news/offset</loc><lastmod>2026-10-04T12:00:00+03:00</lastmod></url>"
+        "<url><loc>https://alphasignal.ai/news/date-only</loc><lastmod>2026-10-04</lastmod></url>"
+        "<url><loc>https://alphasignal.ai/news/bad</loc><lastmod>last tuesday</lastmod></url>"
+        "</urlset>"
+    )
+    published = []
+    for story in feed.parse_sitemap(sitemap_xml):
+        published.append(story["published"])
+    assert published == [
+        datetime(2026, 10, 4, 12, 0, tzinfo=timezone.utc),
+        datetime(2026, 10, 4, 9, 0, tzinfo=timezone.utc),
+        datetime(2026, 10, 4, 0, 0, tzinfo=timezone.utc),
+        None,
+    ]
+
+
+def test_parse_sitemap_makes_a_title_from_the_slug_words():
+    stories = feed.parse_sitemap(sitemap_of("https://alphasignal.ai/news/runway-bets-200m-on-london", "https://alphasignal.ai/news/a_b-c"))
+    assert stories[0]["title"] == "Runway bets 200m on london"
+    assert stories[1]["title"] == "A b c"
+
+
+def test_parse_sitemap_works_without_the_namespace():
+    sitemap_xml = "<urlset><url><loc> https://alphasignal.ai/news/plain </loc><lastmod>2026-10-04T12:00:00Z</lastmod></url></urlset>"
+    stories = feed.parse_sitemap(sitemap_xml)
+    assert story_urls(stories) == ["https://alphasignal.ai/news/plain"]
+    assert stories[0]["published"] == datetime(2026, 10, 4, 12, 0, tzinfo=timezone.utc)
+
+
+def test_parse_sitemap_rejects_a_doctype_and_non_xml():
+    with pytest.raises(ElementTree.ParseError, match="sitemap has a DOCTYPE"):
+        feed.parse_sitemap('<?xml version="1.0"?><!DOCTYPE x [<!ENTITY a "aaaa">]><urlset/>')
+    with pytest.raises(ElementTree.ParseError):
+        feed.parse_sitemap("<html><body>Gone")
+
+
 def test_select_new_stories_skips_seen_undated_and_stale_ones_oldest_first():
-    seen = {"https://alphasignal.ai/news/older": "2026-10-04"}
-    selected = feed.select_new_stories(feed.parse_feed(FEED_XML), seen, NOW, since_hours=48)
+    seen = {"https://alphasignal.ai/news/older_story": "2026-10-04"}
+    selected = feed.select_new_stories(feed.parse_sitemap(SITEMAP_XML), seen, NOW, since_hours=48)
     assert story_urls(selected) == [
         "https://alphasignal.ai/news/offset",
-        "https://alphasignal.ai/news/newest",
+        "https://alphasignal.ai/news/newest-story",
     ]
+
+
+def ld_json(block_text):
+    return f'<script type="application/ld+json">{block_text}</script>'
+
+
+def test_article_headline_and_date_reads_a_nested_graph():
+    article_html = ld_json(
+        '{"@context":"https://schema.org","@graph":[{"@type":"BreadcrumbList","itemListElement":[]},'
+        '{"@type":"NewsArticle","headline":"  Runway bets big  ","datePublished":"2026-10-04T08:30:00Z"}]}'
+    )
+    assert feed.article_headline_and_date(article_html) == ("Runway bets big", datetime(2026, 10, 4, 8, 30, tzinfo=timezone.utc))
+
+
+def test_article_headline_and_date_is_none_without_json_ld():
+    assert feed.article_headline_and_date("<html><body>Nothing here</body></html>") == (None, None)
+
+
+def test_article_headline_and_date_skips_bad_blocks_and_empty_or_bad_values():
+    article_html = (
+        ld_json("{broken json")
+        + ld_json('{"headline":"   ","datePublished":"yesterday-ish"}')
+        + ld_json('{"headline":42,"about":[{"headline":"Real headline"}],"datePublished":"2026-10-03"}')
+    )
+    assert feed.article_headline_and_date(article_html) == ("Real headline", datetime(2026, 10, 3, 0, 0, tzinfo=timezone.utc))
+
+
+def test_article_headline_and_date_returns_none_for_the_part_that_is_missing():
+    assert feed.article_headline_and_date(ld_json('{"headline":"Only a headline"}')) == ("Only a headline", None)
+    assert feed.article_headline_and_date(ld_json('{"datePublished":"2026-10-03T10:00:00Z"}')) == (
+        None, datetime(2026, 10, 3, 10, 0, tzinfo=timezone.utc),
+    )
 
 
 def test_extract_citations_cleans_tracking_and_duplicates():

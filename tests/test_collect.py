@@ -10,18 +10,18 @@ from ainews import config, feed, sources, store
 from tests import helpers
 from tests.helpers import make_item, write_day
 
-FEED_XML = """<?xml version="1.0"?><rss version="2.0"><channel>
-<item><title>Story A headline</title><link>https://alphasignal.ai/news/a</link><pubDate>Sun, 04 Oct 2026 16:00:00 GMT</pubDate></item>
-<item><title>Story B headline</title><link>https://alphasignal.ai/news/b</link><pubDate>Sun, 04 Oct 2026 12:00:00 GMT</pubDate></item>
-</channel></rss>"""
+SITEMAP_XML = """<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+<url><loc>https://alphasignal.ai/news/a</loc><lastmod>2026-10-04T16:00:00Z</lastmod></url>
+<url><loc>https://alphasignal.ai/news/b</loc><lastmod>2026-10-04T12:00:00Z</lastmod></url>
+</urlset>"""
 ARTICLE_A = (
-    '<script type="application/ld+json">{"citation":["https://huggingface.co/lab/model",'
-    '"https://blog.example.com/post"]}</script>'
+    '<script type="application/ld+json">{"headline":"Story A headline","datePublished":"2026-10-04T15:30:00Z",'
+    '"citation":["https://huggingface.co/lab/model","https://blog.example.com/post"]}</script>'
 )
 NOW = datetime(2026, 10, 4, 22, 0, tzinfo=timezone.utc)
 RUN_DATE = date(2026, 10, 5)
 PAGES = {
-    feed.FEED_URL: FEED_XML,
+    feed.SITEMAP_URL: SITEMAP_XML,
     "https://alphasignal.ai/news/a": ARTICLE_A,
     "https://alphasignal.ai/news/b": "<html><body>No citation block</body></html>",
 }
@@ -43,7 +43,7 @@ def test_collect_saves_source_text_and_records_failures(tmp_path):
     for record in records:
         slugs.append(record["slug"])
     assert slugs == ["a"]
-    assert "AlphaSignal story skipped, article lists no sources: Story B headline" in notes
+    assert "AlphaSignal story skipped, article lists no sources: B" in notes
     story_a = records[0]
     assert story_a["published"] == "2026-10-04"
     assert story_a["headline"] == "Story A headline"
@@ -71,13 +71,13 @@ def test_collect_skips_stories_already_seen(tmp_path):
 
 def test_collect_records_an_unreadable_article_page(tmp_path):
     def failing_article(url):
-        if url == feed.FEED_URL:
-            return FEED_XML
+        if url == feed.SITEMAP_URL:
+            return SITEMAP_XML
         raise sources.SourceError("HTTP 500 from alphasignal.ai")
 
     records, notes = collect.collect(tmp_path, RUN_DATE, NOW, 48, failing_article, read_source, settings=helpers.all_sources_settings())
     assert records == []
-    assert "AlphaSignal story skipped, article page unreadable: HTTP 500 from alphasignal.ai: Story A headline" in notes
+    assert "AlphaSignal story skipped, article page unreadable: HTTP 500 from alphasignal.ai: A" in notes
 
 
 def test_collect_main_returns_2_when_every_enabled_source_is_unreachable(tmp_path, monkeypatch, capsys):
@@ -128,13 +128,13 @@ def test_collect_records_unexpected_source_errors_instead_of_crashing(tmp_path):
 
 def test_collect_records_unexpected_article_errors_instead_of_crashing(tmp_path):
     def broken_article(url):
-        if url == feed.FEED_URL:
-            return FEED_XML
+        if url == feed.SITEMAP_URL:
+            return SITEMAP_XML
         raise ValueError("Invalid IPv6 URL")
 
     records, notes = collect.collect(tmp_path, RUN_DATE, NOW, 48, broken_article, read_source, settings=helpers.all_sources_settings())
     assert records == []
-    assert "AlphaSignal story skipped, article page unreadable: unexpected error: ValueError: Invalid IPv6 URL: Story A headline" in notes
+    assert "AlphaSignal story skipped, article page unreadable: unexpected error: ValueError: Invalid IPv6 URL: A" in notes
 
 
 HN_PAYLOAD = {"hits": [
@@ -200,7 +200,7 @@ def test_collect_adds_hacker_news_and_daily_papers_and_drops_duplicates(tmp_path
     assert records[3]["sources"][0]["url"] == "https://github.com/ru/termagent"
     assert records[3]["note"] == "@neuraldvig"
     assert notes == [
-        "AlphaSignal story skipped, article lists no sources: Story B headline",
+        "AlphaSignal story skipped, article lists no sources: B",
         "Hacker News story already covered: Lab model card discussion",
         "Telegram story already covered: Вышла ИИ-модель Kolibri-2 — GitHub",
     ]
@@ -304,17 +304,17 @@ def test_collect_does_not_treat_a_front_page_in_an_earlier_digest_as_a_duplicate
 
 def test_collect_gives_every_story_a_unique_slug_within_80_characters(tmp_path):
     long_name = "x" * 80
-    feed_xml = (
-        '<?xml version="1.0"?><rss version="2.0"><channel>'
-        f"<item><title>One</title><link>https://alphasignal.ai/news/{long_name}-one</link><pubDate>Sun, 04 Oct 2026 12:00:00 GMT</pubDate></item>"
-        f"<item><title>Two</title><link>https://alphasignal.ai/news/{long_name}-two</link><pubDate>Sun, 04 Oct 2026 13:00:00 GMT</pubDate></item>"
-        f"<item><title>Three</title><link>https://alphasignal.ai/news/{long_name}-three</link><pubDate>Sun, 04 Oct 2026 14:00:00 GMT</pubDate></item>"
-        "</channel></rss>"
+    sitemap_xml = (
+        '<?xml version="1.0"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'
+        f"<url><loc>https://alphasignal.ai/news/{long_name}-one</loc><lastmod>2026-10-04T12:00:00Z</lastmod></url>"
+        f"<url><loc>https://alphasignal.ai/news/{long_name}-two</loc><lastmod>2026-10-04T13:00:00Z</lastmod></url>"
+        f"<url><loc>https://alphasignal.ai/news/{long_name}-three</loc><lastmod>2026-10-04T14:00:00Z</lastmod></url>"
+        "</urlset>"
     )
 
     def fetch_long_slugs(url):
-        if url == feed.FEED_URL:
-            return feed_xml
+        if url == feed.SITEMAP_URL:
+            return sitemap_xml
         return article_citing("https://huggingface.co/lab/model-" + url[-3:])
 
     records, notes = collect.collect(tmp_path, RUN_DATE, NOW, 48, fetch_long_slugs, read_source, settings=helpers.all_sources_settings())
@@ -444,15 +444,38 @@ def test_collect_with_one_unreadable_source_only_notes_it(tmp_path):
     assert "Hugging Face Daily Papers" in vias
 
 
-def test_collect_with_an_unreadable_feed_notes_it_when_another_source_works(tmp_path):
-    def feed_down(url):
-        if url == feed.FEED_URL:
+def test_collect_with_an_unreadable_sitemap_notes_it_when_another_source_works(tmp_path):
+    def sitemap_down(url):
+        if url == feed.SITEMAP_URL:
             raise sources.SourceError("HTTP 502")
         return fetch_everything(url)
 
-    records, notes = collect.collect(tmp_path, RUN_DATE, NOW, 48, feed_down, read_source, settings=helpers.all_sources_settings())
-    assert "AlphaSignal feed unreadable: HTTP 502" in notes
+    records, notes = collect.collect(tmp_path, RUN_DATE, NOW, 48, sitemap_down, read_source, settings=helpers.all_sources_settings())
+    assert "AlphaSignal sitemap unreadable: HTTP 502" in notes
     assert len(records) > 0
+
+
+def test_collect_notes_a_sitemap_with_a_doctype_as_unreadable(tmp_path):
+    def doctype_sitemap(url):
+        if url == feed.SITEMAP_URL:
+            return '<?xml version="1.0"?><!DOCTYPE x [<!ENTITY a "aaaa">]><urlset/>'
+        return fetch_everything(url)
+
+    records, notes = collect.collect(tmp_path, RUN_DATE, NOW, 48, doctype_sitemap, read_source, settings=helpers.all_sources_settings())
+    assert "AlphaSignal sitemap unreadable: sitemap has a DOCTYPE" in notes
+
+
+def test_collect_fails_when_the_only_source_is_a_sitemap_with_a_doctype(tmp_path):
+    settings = dict(config.DEFAULTS)
+    settings["hacker_news"] = False
+    settings["daily_papers"] = False
+    settings["alphasignal"] = True
+
+    def doctype_sitemap(url):
+        return '<?xml version="1.0"?><!DOCTYPE x [<!ENTITY a "aaaa">]><urlset/>'
+
+    with pytest.raises(collect.EverySourceUnreadable, match="AlphaSignal: sitemap has a DOCTYPE"):
+        collect.collect(tmp_path, RUN_DATE, NOW, 48, doctype_sitemap, read_source, settings=settings)
 
 
 def test_collect_with_one_telegram_channel_down_notes_it_without_failing_telegram(tmp_path):
@@ -629,13 +652,13 @@ def test_pick_round_robin_drops_an_alphasignal_story_whose_page_an_earlier_pick_
 
 
 def test_collect_reads_only_the_alphasignal_article_pages_the_daily_cap_reaches(tmp_path):
-    feed_items = ""
+    sitemap_entries = ""
     pages = {}
     for number in range(5):
         story_url = f"https://alphasignal.ai/news/story-{number}"
-        feed_items += f"<item><title>Story {number}</title><link>{story_url}</link><pubDate>Sun, 04 Oct 2026 1{number}:00:00 GMT</pubDate></item>"
+        sitemap_entries += f"<url><loc>{story_url}</loc><lastmod>2026-10-04T1{number}:00:00Z</lastmod></url>"
         pages[story_url] = article_citing(f"https://blog.example.com/post-{number}")
-    pages[feed.FEED_URL] = f'<?xml version="1.0"?><rss version="2.0"><channel>{feed_items}</channel></rss>'
+    pages[feed.SITEMAP_URL] = f'<?xml version="1.0"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">{sitemap_entries}</urlset>'
     article_requests = []
 
     def fetch_counted(url):
@@ -653,23 +676,85 @@ def test_collect_reads_only_the_alphasignal_article_pages_the_daily_cap_reaches(
     assert len(article_requests) == 2
 
 
-def test_collect_gives_an_alphasignal_link_without_a_path_a_slug_from_its_title(tmp_path):
-    feed_xml = (
-        '<?xml version="1.0"?><rss version="2.0"><channel>'
-        "<item><title>Pathless Story</title><link>https://alphasignal.ai/?p=123</link><pubDate>Sun, 04 Oct 2026 12:00:00 GMT</pubDate></item>"
-        "</channel></rss>"
-    )
+def alphasignal_settings():
+    settings = dict(config.DEFAULTS)
+    settings["hacker_news"] = False
+    settings["daily_papers"] = False
+    settings["alphasignal"] = True
+    return settings
 
-    def fetch_pathless(url):
-        if url == feed.FEED_URL:
-            return feed_xml
-        return article_citing("https://huggingface.co/lab/model")
 
-    records, notes = collect.collect(tmp_path, RUN_DATE, NOW, 48, fetch_pathless, read_source, settings=helpers.all_sources_settings())
+def sitemap_with(*entries):
+    """A news sitemap; entries are (slug, lastmod)."""
+    blocks = ""
+    for slug, lastmod in entries:
+        blocks += f"<url><loc>https://alphasignal.ai/news/{slug}</loc><lastmod>{lastmod}</lastmod></url>"
+    return f'<?xml version="1.0"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">{blocks}</urlset>'
+
+
+def article_with(fields, *cited_urls):
+    return '<script type="application/ld+json">' + json.dumps({**fields, "citation": list(cited_urls)}) + "</script>"
+
+
+def test_collect_takes_an_alphasignal_headline_and_date_from_the_article_page(tmp_path):
+    pages = {
+        feed.SITEMAP_URL: sitemap_with(("runway-bets-200m", "2026-10-04T20:00:00Z")),
+        "https://alphasignal.ai/news/runway-bets-200m": article_with(
+            {"@graph": [{"headline": "Runway bets $200M on London", "datePublished": "2026-10-03T09:00:00Z"}]},
+            "https://huggingface.co/lab/model",
+        ),
+    }
+    records, notes = collect.collect(tmp_path, RUN_DATE, NOW, 48, pages.__getitem__, read_source, settings=alphasignal_settings())
+    assert records[0]["headline"] == "Runway bets $200M on London"
+    assert records[0]["published"] == "2026-10-03"
+
+
+def test_collect_keeps_the_slug_title_and_lastmod_date_when_the_article_has_neither(tmp_path):
+    pages = {
+        feed.SITEMAP_URL: sitemap_with(("runway-bets-200m", "2026-10-04T20:00:00Z")),
+        "https://alphasignal.ai/news/runway-bets-200m": article_citing("https://huggingface.co/lab/model"),
+    }
+    records, notes = collect.collect(tmp_path, RUN_DATE, NOW, 48, pages.__getitem__, read_source, settings=alphasignal_settings())
+    assert records[0]["headline"] == "Runway bets 200m"
+    assert records[0]["published"] == "2026-10-04"
+
+
+def test_collect_leaves_an_alphasignal_story_published_before_the_window_out_of_the_daily_cap(tmp_path):
+    pages = {
+        feed.SITEMAP_URL: sitemap_with(("edited-old-story", "2026-10-04T10:00:00Z"), ("fresh-story", "2026-10-04T12:00:00Z")),
+        "https://alphasignal.ai/news/edited-old-story": article_with(
+            {"headline": "An old story", "datePublished": "2026-09-30T09:00:00Z"}, "https://huggingface.co/lab/old",
+        ),
+        "https://alphasignal.ai/news/fresh-story": article_with(
+            {"headline": "A fresh story", "datePublished": "2026-10-04T11:00:00Z"}, "https://huggingface.co/lab/fresh",
+        ),
+    }
+    settings = alphasignal_settings()
+    settings["max_stories_per_day"] = 1
+    records, notes = collect.collect(tmp_path, RUN_DATE, NOW, 48, pages.__getitem__, read_source, settings=settings)
     slugs = []
     for record in records:
         slugs.append(record["slug"])
-    assert slugs == ["pathless-story"]
+    assert slugs == ["fresh-story"]
+    assert "AlphaSignal story skipped, published before the window: Edited old story" in notes
+
+
+def test_collect_does_not_fetch_an_alphasignal_sitemap_entry_that_is_already_seen(tmp_path):
+    (tmp_path / "data").mkdir()
+    (tmp_path / "data" / "seen.json").write_text(json.dumps({"https://alphasignal.ai/news/old-news": "2026-10-04"}), encoding="utf-8")
+    pages = {
+        feed.SITEMAP_URL: sitemap_with(("old-news", "2026-10-04T20:00:00Z"), ("new-news", "2026-10-04T21:00:00Z")),
+        "https://alphasignal.ai/news/new-news": article_citing("https://huggingface.co/lab/model"),
+    }
+    requested = []
+
+    def fetch_counted(url):
+        requested.append(url)
+        return pages[url]
+
+    records, notes = collect.collect(tmp_path, RUN_DATE, NOW, 48, fetch_counted, read_source, settings=alphasignal_settings())
+    assert "https://alphasignal.ai/news/old-news" not in requested
+    assert len(records) == 1
 
 
 FEED_PUBLISHED = NOW - timedelta(hours=1)
