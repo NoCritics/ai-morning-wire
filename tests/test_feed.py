@@ -71,6 +71,21 @@ def test_parse_sitemap_keeps_only_alphasignal_news_articles():
     assert story_urls(stories) == ["https://alphasignal.ai/news/keep-me", "https://alphasignal.ai/news/keep-me-too"]
 
 
+def test_parse_sitemap_writes_every_news_link_in_one_form():
+    stories = feed.parse_sitemap(sitemap_of(
+        "http://alphasignal.ai/news/plain-http",
+        "https://www.alphasignal.ai/news/with-www",
+        "https://alphasignal.ai/news/trailing-slash/",
+        "https://alphasignal.ai/news/with-query?utm_source=x",
+    ))
+    assert story_urls(stories) == [
+        "https://alphasignal.ai/news/plain-http",
+        "https://alphasignal.ai/news/with-www",
+        "https://alphasignal.ai/news/trailing-slash",
+        "https://alphasignal.ai/news/with-query",
+    ]
+
+
 def test_parse_sitemap_reads_lastmod_in_every_form_and_gives_none_for_a_bad_one():
     sitemap_xml = (
         '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'
@@ -143,6 +158,14 @@ def test_article_headline_and_date_skips_bad_blocks_and_empty_or_bad_values():
         + ld_json('{"headline":42,"about":[{"headline":"Real headline"}],"datePublished":"2026-10-03"}')
     )
     assert feed.article_headline_and_date(article_html) == ("Real headline", datetime(2026, 10, 3, 0, 0, tzinfo=timezone.utc))
+
+
+def test_article_headline_and_date_prefers_the_article_over_a_cited_work_in_an_earlier_block():
+    article_html = (
+        ld_json('{"@type":"WebPage","citation":[{"headline":"Old paper","datePublished":"2020-01-01"}]}')
+        + ld_json('{"@type":"NewsArticle","headline":"The article","datePublished":"2026-10-04T08:30:00Z"}')
+    )
+    assert feed.article_headline_and_date(article_html) == ("The article", datetime(2026, 10, 4, 8, 30, tzinfo=timezone.utc))
 
 
 def test_article_headline_and_date_returns_none_for_the_part_that_is_missing():

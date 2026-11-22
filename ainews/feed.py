@@ -28,14 +28,15 @@ def parse_sitemap(sitemap_xml):
     """AlphaSignal's https://alphasignal.ai/news/<slug> entries in sitemap order: url, title, published (aware
     datetime from lastmod, or None when missing or unparseable).
 
-    The sitemap has no titles, so the title is the slug's words until the article page is read. Raises
-    ElementTree.ParseError for non-XML or a DOCTYPE.
+    The sitemap has no titles, so the title is the slug's words until the article page is read. Each url is rebuilt
+    as https://alphasignal.ai/news/<slug>, so http, www., a trailing slash or a query never make a seen story look
+    new. Raises ElementTree.ParseError for non-XML or a DOCTYPE.
     """
     if has_doctype(sitemap_xml):
         raise ElementTree.ParseError("sitemap has a DOCTYPE")
     stories = []
     for element in ElementTree.fromstring(sitemap_xml).iter():
-        if not isinstance(element.tag, str) or local_name(element.tag) != "url":
+        if local_name(element.tag) != "url":
             continue
         url = child_text(element, "loc")
         if urls.host_of(url) != "alphasignal.ai":
@@ -44,7 +45,7 @@ def parse_sitemap(sitemap_xml):
         if len(url_parts) != 2 or url_parts[0] != "news":
             continue
         stories.append({
-            "url": url,
+            "url": f"https://alphasignal.ai/news/{url_parts[1]}",
             "title": slug_words(url_parts[1]),
             "published": parse_any_time(child_text(element, "lastmod")),
         })
@@ -308,69 +309,52 @@ def collect_citations(node, found):
             collect_citations(element, found)
 
 
-def find_string_value(node, key):
-    """The first non-empty string (stripped) under key anywhere in the JSON-LD node, or None."""
-    if isinstance(node, dict):
-        value = node.get(key)
-        if isinstance(value, str) and value.strip() != "":
-            return value.strip()
-        children = node.values()
-    elif isinstance(node, list):
-        children = node
-    else:
-        return None
-    for child in children:
-        found = find_string_value(child, key)
-        if found is not None:
-            return found
-    return None
+def json_ld_blocks(article_html):
+    """The page's JSON-LD blocks, parsed, in page order; a block that is not valid JSON is left out."""
+    blocks = []
+    for block_text in LD_JSON_BLOCK.findall(article_html):
+        try:
+            blocks.append(json.loads(block_text))
+        except json.JSONDecodeError:
+            continue
+    return blocks
 
 
-def find_time_value(node, key):
-    """The first datetime that parse_any_time accepts under key anywhere in the JSON-LD node, or None."""
-    if isinstance(node, dict):
+def first_json_ld_value(blocks, key, convert):
+    """The first string under key that convert turns into something other than None, searched level by level: the
+    blocks' own objects (and @graph lists) before anything nested in them, so a cited work's date never stands in
+    for the article's own."""
+    pending = list(blocks)
+    position = 0
+    while position < len(pending):
+        node = pending[position]
+        position += 1
+        if isinstance(node, list):
+            pending.extend(node)
+            continue
+        if not isinstance(node, dict):
+            continue
         value = node.get(key)
         if isinstance(value, str):
-            published = parse_any_time(value)
-            if published is not None:
-                return published
-        children = node.values()
-    elif isinstance(node, list):
-        children = node
-    else:
-        return None
-    for child in children:
-        found = find_time_value(child, key)
-        if found is not None:
-            return found
+            converted = convert(value)
+            if converted is not None:
+                return converted
+        pending.extend(node.values())
     return None
 
 
 def article_headline_and_date(article_html):
     """(headline, published) from the article's JSON-LD, each None when missing: the headline stripped, the date an
     aware datetime."""
-    headline = None
-    published = None
-    for block_text in LD_JSON_BLOCK.findall(article_html):
-        try:
-            block = json.loads(block_text)
-        except json.JSONDecodeError:
-            continue
-        if headline is None:
-            headline = find_string_value(block, "headline")
-        if published is None:
-            published = find_time_value(block, "datePublished")
-    return headline, published
+    blocks = json_ld_blocks(article_html)
+    headline = first_json_ld_value(blocks, "headline", lambda text: text.strip() or None)
+    return headline, first_json_ld_value(blocks, "datePublished", parse_any_time)
 
 
 def extract_citations(article_html):
     """Source URLs from the article's JSON-LD 'citation' field: tracking removed, in order, no duplicates."""
     found = []
-    for block_text in LD_JSON_BLOCK.findall(article_html):
-        try:
-            block = json.loads(block_text)
-        except json.JSONDecodeError:
-            continue
+    for block in json_ld_blocks(article_html):
         collect_citations(block, found)
     unique_urls = []
     for url in found:
