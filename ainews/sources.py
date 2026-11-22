@@ -78,7 +78,7 @@ def is_public_address(address_text):
         elif address in NAT64_PREFIX:
             addresses_to_check = [ipaddress.IPv4Address(int(address) & 0xFFFFFFFF)]
     for checked_address in addresses_to_check:
-        if not checked_address.is_global or checked_address.is_multicast:
+        if not checked_address.is_global or checked_address.is_multicast or checked_address.is_reserved:
             return False
     return True
 
@@ -89,7 +89,8 @@ def check_public_url(url):
 
     A link into this PC or the local network would make the collector send a request there and save the
     reply as a source. http_get checks the address and urllib then resolves the host again on its own, so a
-    host that answers differently the second time is a residual risk there; curl_get has no such gap."""
+    host that answers differently the second time is a residual risk there; curl_get is pinned and has no such
+    gap. Both ignore any configured proxy, which would resolve the host itself and make the check meaningless."""
     if not urls.is_web_url(url):
         # A file: link would read a local file, and on Windows file:////host/... opens an SMB connection.
         raise SourceError(f"not an http or https link: {url[:100]!r}")
@@ -106,7 +107,7 @@ def check_public_url(url):
         raise SourceError(f"port {port} is not allowed: {host}")
     try:
         found = socket.getaddrinfo(host, port or default_port, type=socket.SOCK_STREAM)
-    except OSError as error:
+    except (OSError, ValueError) as error:  # ValueError: a host that cannot be IDNA-encoded, such as a..b
         raise SourceError(f"could not reach {host}: {error}") from None
     checked_addresses = []
     for found_entry in found:
@@ -125,14 +126,22 @@ def is_credential_header(name):
     return lowered_name in ("authorization", "proxy-authorization", "cookie") or "key" in lowered_name or "token" in lowered_name
 
 
+def keeps_credentials(from_url, to_url):
+    """True when a redirect may carry the request's credential headers along: the same host, and not from https
+    down to plain http, where a token would travel unencrypted."""
+    if urls.host_of(from_url) != urls.host_of(to_url):
+        return False
+    return not (urlsplit(from_url).scheme == "https" and urlsplit(to_url).scheme == "http")
+
+
 class PublicRedirectHandler(urllib.request.HTTPRedirectHandler):
     """Follows a redirect only when its target passes check_public_url, which also rejects ftp: and other schemes.
-    A hop to another host does not carry the request's credential headers along."""
+    A hop to another host, or from https to http, does not carry the request's credential headers along."""
 
     def redirect_request(self, request, response_file, code, message, headers, new_url):
         check_public_url(new_url)
         new_request = super().redirect_request(request, response_file, code, message, headers, new_url)
-        if new_request is None or urls.host_of(new_url) == urls.host_of(request.full_url):
+        if new_request is None or keeps_credentials(request.full_url, new_url):
             return new_request
         for header_name in list(new_request.headers):
             if is_credential_header(header_name):
@@ -143,7 +152,7 @@ class PublicRedirectHandler(urllib.request.HTTPRedirectHandler):
         return new_request
 
 
-public_opener = urllib.request.build_opener(PublicRedirectHandler())
+public_opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), PublicRedirectHandler())  # no proxy: see check_public_url
 
 
 def open_url(request, timeout):
@@ -166,7 +175,7 @@ def curl_get(url, headers, timeout):
             checked_address = f"[{checked_address}]"
         pinned_host = f"{host}:{parts.port or (443 if parts.scheme == 'https' else 80)}:{checked_address}"
         command = [
-            "curl", "--silent", "--show-error", "--fail", "--proto", "=http,https", "--max-time", str(timeout),
+            "curl", "--silent", "--show-error", "--fail", "--proto", "=http,https", "--noproxy", "*", "--max-time", str(timeout),
             "--max-filesize", str(MAX_RESPONSE_BYTES), "--resolve", pinned_host,
             "--write-out", f"\n{end_marker}%{{http_code}} %{{redirect_url}}", "--header", "@-", url,
         ]
@@ -182,14 +191,15 @@ def curl_get(url, headers, timeout):
         if completed.returncode != 0:
             raise SourceError(f"curl could not fetch {parts.netloc}: {completed.stderr.decode('utf-8', errors='replace').strip()[:200]}")
         body, found_marker, trailer = completed.stdout.rpartition(f"\n{end_marker}".encode("utf-8"))
-        if found_marker == b"":
+        if found_marker == b"":  # rpartition put everything in trailer; without a marker there is no status to read
             body = completed.stdout
+            trailer = b""
         status_text, _, redirect_url = trailer.decode("utf-8", errors="replace").partition(" ")
         if not (status_text.startswith("3") and redirect_url.strip() != ""):
             if is_pdf(body, ""):
                 raise SourceError(PDF_MESSAGE)
             return body.decode("utf-8", errors="replace")
-        if urls.host_of(redirect_url.strip()) != urls.host_of(url):
+        if not keeps_credentials(url, redirect_url.strip()):
             header_lines = [line for line in header_lines if not is_credential_header(line.split(":", 1)[0])]
         url = redirect_url.strip()
     raise SourceError(f"too many redirects from {urlsplit(url).netloc}")

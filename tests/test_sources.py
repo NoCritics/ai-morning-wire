@@ -1,7 +1,10 @@
+import email.message
+import io
 import json
 import socket
 import subprocess
 import urllib.request
+import urllib.response
 
 import pytest
 
@@ -19,6 +22,7 @@ ARXIV_ATOM = """<feed xmlns="http://www.w3.org/2005/Atom"><entry>
 
 
 PUBLIC_TEST_ADDRESS = "93.184.216.34"
+REAL_GETADDRINFO = socket.getaddrinfo  # kept before the autouse fixture below replaces it
 
 
 def address_answer(*addresses):
@@ -433,6 +437,7 @@ def test_http_get_reads_at_most_the_size_cap(monkeypatch):
 @pytest.mark.parametrize("address", [
     "127.0.0.1", "10.1.2.3", "172.16.0.1", "192.168.1.1", "169.254.169.254", "100.64.0.1", "0.0.0.0",
     "224.0.0.1", "255.255.255.255", "::1", "fe80::1%12", "fc00::1", "::ffff:127.0.0.1", "2002:7f00:0001::", "ff02::1",
+    "::7f00:1",  # IPv4-compatible ::127.0.0.1, which Python's is_global lets through on 3.11 to 3.13
 ])
 def test_is_public_address_rejects_local_and_reserved_addresses(address):
     assert not sources.is_public_address(address)
@@ -461,11 +466,20 @@ def test_check_public_url_rejects_a_host_with_one_private_address_among_several(
         sources.check_public_url("https://mixed.example/")
 
 
-@pytest.mark.parametrize("url", ["http://127.0.0.1/", "http://[::1]/"])
-def test_check_public_url_rejects_loopback_literals(monkeypatch, url):
-    resolve_to(monkeypatch, url.split("//")[1].strip("[]/").replace("]", ""))
+@pytest.mark.parametrize("url", ["http://127.0.0.1/", "http://[::1]/", "http://evil.example@127.0.0.1/"])
+def test_check_public_url_rejects_loopback_literals_with_the_real_resolver(monkeypatch, url):
+    monkeypatch.setattr(sources.socket, "getaddrinfo", REAL_GETADDRINFO)  # an address literal needs no DNS lookup
     with pytest.raises(sources.SourceError, match="not a public address"):
         sources.check_public_url(url)
+
+
+def test_check_public_url_turns_a_host_that_cannot_be_encoded_into_a_source_error(monkeypatch):
+    def encoding_getaddrinfo(host, port, **options):
+        raise UnicodeError("encoding with 'idna' codec failed (UnicodeError: label empty or too long)")
+
+    monkeypatch.setattr(sources.socket, "getaddrinfo", encoding_getaddrinfo)
+    with pytest.raises(sources.SourceError, match="could not reach a..b"):
+        sources.check_public_url("http://a..b/")
 
 
 @pytest.mark.parametrize("url", ["http://x.com:8080/", "https://x.com:22/", "http://x.com:99999/"])
@@ -549,7 +563,40 @@ def test_redirect_handler_drops_credentials_on_a_hop_to_another_host():
 
 def test_redirect_handler_keeps_credentials_on_a_hop_within_the_host():
     new_request = redirect(sources.PublicRedirectHandler(), "https://example.org/a", "https://www.example.org/b", CREDENTIAL_HEADERS)
-    assert len(new_request.headers) == len(CREDENTIAL_HEADERS)
+    kept_headers = {}
+    for name, value in new_request.headers.items():
+        kept_headers[name.lower()] = value
+    assert kept_headers == {"authorization": "Bearer s1", "cookie": "a=b", "x-api-key": "s2", "x-auth-token": "s3", "accept": "text/html"}
+
+
+def test_redirect_handler_drops_credentials_on_a_hop_from_https_down_to_http():
+    new_request = redirect(sources.PublicRedirectHandler(), "https://example.org/a", "http://example.org/b", CREDENTIAL_HEADERS)
+    assert {name.lower() for name in new_request.headers} == {"accept"}
+
+
+class RedirectingHTTPHandler(urllib.request.HTTPHandler):
+    """Answers every http request with a 302 to http://nas.example/x, without any network."""
+
+    def http_open(self, request):
+        headers = email.message.Message()
+        headers["Location"] = "http://nas.example/x"
+        response = urllib.response.addinfourl(io.BytesIO(b""), headers, request.full_url, 302)
+        response.msg = "Found"
+        return response
+
+
+def test_http_get_refuses_a_redirect_to_a_private_address_through_the_real_opener(monkeypatch):
+    def getaddrinfo_by_host(host, port, **options):
+        if host == "nas.example":
+            return address_answer("192.168.1.10")
+        return address_answer(PUBLIC_TEST_ADDRESS)
+
+    monkeypatch.setattr(sources.socket, "getaddrinfo", getaddrinfo_by_host)
+    monkeypatch.setattr(sources, "public_opener", urllib.request.build_opener(
+        urllib.request.ProxyHandler({}), sources.PublicRedirectHandler(), RedirectingHTTPHandler(),
+    ))
+    with pytest.raises(sources.SourceError, match="^not a public address: nas.example$"):
+        sources.http_get("http://example.org/a")
 
 
 def scripted_curl(monkeypatch, replies):
@@ -621,6 +668,37 @@ def test_curl_get_drops_credentials_on_a_hop_to_another_host_only(monkeypatch):
     assert "Authorization: Bearer s1" in calls[0][1].decode("utf-8")
     assert "X-API-Key: s2" in calls[1][1].decode("utf-8")
     assert calls[2][1].decode("utf-8") == "Accept: text/html"
+
+
+def test_curl_get_drops_credentials_on_a_hop_from_https_down_to_http(monkeypatch):
+    calls = scripted_curl(monkeypatch, [(302, "http://example.org/b"), (200, "")])
+    sources.curl_get("https://example.org/a", {"Authorization": "Bearer s1", "Accept": "text/html"}, 30)
+    assert calls[1][1].decode("utf-8") == "Accept: text/html"
+
+
+def test_curl_get_without_its_end_marker_returns_the_body_and_follows_nothing(monkeypatch):
+    calls = []
+
+    def fake_run(command, input=None, capture_output=False, timeout=None):
+        calls.append(command)
+        return subprocess.CompletedProcess(command, 0, stdout=b"302 http://evil.example/x", stderr=b"")
+
+    monkeypatch.setattr(sources.subprocess, "run", fake_run)
+    assert sources.curl_get("https://example.org/a", {}, 30) == "302 http://evil.example/x"
+    assert len(calls) == 1
+
+
+def test_curl_get_ignores_any_proxy(monkeypatch):
+    calls = scripted_curl(monkeypatch, [(200, "")])
+    sources.curl_get("https://example.org/a", {}, 30)
+    command = calls[0][0]
+    assert command[command.index("--noproxy") + 1] == "*"
+
+
+def test_the_opener_ignores_any_proxy():
+    for handler in sources.public_opener.handlers:
+        if isinstance(handler, urllib.request.ProxyHandler):
+            assert handler.proxies == {}
 
 
 def test_html_to_text_keeps_table_cells_apart():
