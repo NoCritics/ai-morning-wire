@@ -113,8 +113,10 @@ if ($Action -eq 'mark-failed') {
 }
 
 # No ; or " in the prompts: Windows Terminal reads ; as a command separator.
-# acceptEdits lets the unattended session write the run's files inside the repo folder without asking; the commands it
-# runs are covered by the allow rules in .claude\settings.json and .claude\settings.local.json (written by setup.ps1).
+# Auto mode lets the unattended session act without waiting on prompts: its safety classifier decides the tool calls the allow
+# rules do not cover. Allow rules still apply first and deny rules still block. Nobody is there to answer a question, so
+# AskUserQuestion is turned off. The commands the run uses are covered by the allow rules in .claude\settings.json and
+# .claude\settings.local.json (written by setup.ps1).
 if ($Action -eq 'launch') {
     $StartCommand = 'started'
     $Prompt = 'Morning run: follow docs/daily-run.md exactly.'
@@ -130,7 +132,7 @@ Invoke-RunStateOrStop $StartCommand
 $TerminalExe = Join-Path $env:LOCALAPPDATA 'Microsoft\WindowsApps\wt.exe'
 $LaunchArguments = @(
     '-w', 'new', '-d', $ProjectRoot,
-    $Claude, '--model', 'sonnet', '--permission-mode', 'acceptEdits', $Prompt
+    $Claude, '--model', 'sonnet', '--permission-mode', 'auto', '--disallowedTools', 'AskUserQuestion', $Prompt
 )
 $LaunchFailure = $null
 if ($DryRun) {

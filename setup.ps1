@@ -29,7 +29,14 @@ $PromptScripts = @('collect.py', 'browser_source.py', 'summarize.py', 'assemble.
 $PlaywrightServerNames = @()
 $DefaultTaskName = 'AI Morning Wire'
 $RunbookBrowserTools = @('browser_navigate', 'browser_wait_for', 'browser_evaluate', 'browser_close')
-$ArtifactRules = @('Artifact', 'ArtifactData', 'Skill(artifact-capabilities)', 'Skill(artifact-design)')
+$ArtifactRules = @(
+    'mcp__claude-artifacts__get_artifact', 'mcp__claude-artifacts__read_artifact', 'mcp__claude-artifacts__list_files',
+    'mcp__claude-artifacts__publish_files', 'mcp__claude-artifacts__db_list', 'mcp__claude-artifacts__guide',
+    'mcp__claude-artifacts__describe_capabilities', 'mcp__claude-artifacts__read_declaration',
+    'mcp__claude-artifacts__declare_capabilities'
+)
+# Rules an older setup wrote for the retired Artifact and ArtifactData tools and their skills; every run removes them.
+$RetiredArtifactRulePattern = '^(Artifact|ArtifactData|Skill\(artifact-capabilities\)|Skill\(artifact-design\))$'
 
 function Stop-Setup($Message) {
     Write-Host ''
@@ -688,8 +695,8 @@ if ($UseBrowserFallback) {
         }
     }
 }
-# The Artifact tools and the two skills the runbook loads before a first page exist only for the claude.ai page. The deny rules
-# for deleting, pinning and writing the page's database stay in the committed .claude\settings.json whatever this says.
+# The claude-artifacts MCP tools the runbook uses exist only for the claude.ai page. The deny rules for deleting, pinning
+# and writing the page's database stay in the committed .claude\settings.json whatever this says.
 if ($ClaudeAiPage) {
     foreach ($ArtifactRule in $ArtifactRules) {
         $AllowRules += $ArtifactRule
@@ -701,7 +708,7 @@ $ScriptNamePatterns = @()
 foreach ($ScriptName in $PromptScripts) {
     $ScriptNamePatterns += [regex]::Escape($ScriptName.Substring(0, $ScriptName.Length - 3))
 }
-$OwnedRulePatterns = @('^(Bash|PowerShell)\(.*\b(' + ($ScriptNamePatterns -join '|') + ')\.py \*\)$')
+$OwnedRulePatterns = @('^(Bash|PowerShell)\(.*\b(' + ($ScriptNamePatterns -join '|') + ')\.py \*\)$', $RetiredArtifactRulePattern)
 if (-not $UseBrowserFallback) {
     $BrowserToolPatterns = @()
     foreach ($BrowserTool in $RunbookBrowserTools) {

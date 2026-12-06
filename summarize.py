@@ -115,6 +115,7 @@ def run_agent(root, prompt):
         "--model", "sonnet",
         "--tools", "Read,Grep,Glob",
         "--strict-mcp-config",
+        "--no-session-persistence",
     ]
     try:
         completed = subprocess.run(

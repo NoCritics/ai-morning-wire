@@ -88,12 +88,12 @@ Your own feeds live in `feeds.toml`, which setup manages. Hand edits are fine; s
 
 ### What the unattended run is allowed to do
 
-The morning session must never stall on a permission prompt. The rules ship in `.claude/settings.json`, and setup writes the ones that depend on your machine and choices to `.claude/settings.local.json` (out of git). Your global `~/.claude/settings.json` is not touched.
+The morning session must never stall on a permission prompt or a question. It starts in Claude Code's auto mode (a safety classifier decides the tool calls no rule covers; allow rules still apply first and deny rules still block) with the question tool turned off. The rules ship in `.claude/settings.json`, and setup writes the ones that depend on your machine and choices to `.claude/settings.local.json` (out of git). Your global `~/.claude/settings.json` is not touched.
 
 - **Always allowed:** the folder's scripts (`collect.py`, `summarize.py`, `assemble.py`, `build.py`, `runstate.py`), run with your interpreter exactly as the runbook types them, and reading the date.
 - **Turned off:** Claude Code's PowerShell tool, so commands run through Git Bash. On some PCs (for example with PowerShell 7 from the Microsoft Store) that tool asks before every command, whatever the allow rules say.
 - **With `browser_fallback` on:** `browser_source.py` (which refuses any file outside `work/<date>/sources/<story>/`), WebFetch, and four Playwright tools (navigate, wait for, evaluate, close).
-- **With `claude_ai_page` on:** the Artifact and ArtifactData tools and the two artifact skills. Deleting or pinning a page and every ArtifactData write stay denied.
+- **With `claude_ai_page` on:** nine `claude-artifacts` tools: reading the page and its files, publishing files, listing the bookmarks, and declaring what the page may use. Deleting a page or its assets, pinning it, and every database write stay denied.
 - **Always denied:** editing Python and PowerShell files, `scripts/`, `template/`, `.claude/`, `docs/`, `README.md`, the config files, and `CLAUDE.md` or `CLAUDE.local.md` at any depth. The session can write its run files (`work/`, `data/`) but not the code it runs.
 
 **Links into your own network.** The collector fetches only public internet addresses on port 80 or 443, and checks every redirect the same way. Links pointing at the PC itself or the local network, or at any other port, are skipped, and a redirect to another site (or from https down to http) doesn't carry along API keys or cookies. Any proxy set on the PC is ignored for these fetches, because a proxy would look up the address itself.
