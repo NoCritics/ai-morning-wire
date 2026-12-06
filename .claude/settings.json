@@ -4,7 +4,9 @@
       "Bash(py -3 runstate.py *)",
       "Bash(py -3 build.py *)",
       "Bash(date)",
-      "Bash(date +*)"
+      "Bash(date +*)",
+      "Edit(/work/**)",
+      "Edit(/data/artifact.json)"
     ],
     "deny": [
       "PowerShell",

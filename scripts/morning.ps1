@@ -113,10 +113,10 @@ if ($Action -eq 'mark-failed') {
 }
 
 # No ; or " in the prompts: Windows Terminal reads ; as a command separator.
-# Auto mode lets the unattended session act without waiting on prompts: its safety classifier decides the tool calls the allow
-# rules do not cover. Allow rules still apply first and deny rules still block. Nobody is there to answer a question, so
-# AskUserQuestion is turned off. The commands the run uses are covered by the allow rules in .claude\settings.json and
-# .claude\settings.local.json (written by setup.ps1).
+# dontAsk mode never waits on a prompt: a tool call no allow rule covers is refused, not asked about, so text in an untrusted
+# page cannot talk the session into anything outside the runbook. Deny rules still block. Nobody is there to answer a
+# question, so AskUserQuestion is turned off. Everything the run does is covered by the allow rules in .claude\settings.json
+# and .claude\settings.local.json (written by setup.ps1); reads inside the folder need no rule.
 if ($Action -eq 'launch') {
     $StartCommand = 'started'
     $Prompt = 'Morning run: follow docs/daily-run.md exactly.'
@@ -132,7 +132,7 @@ Invoke-RunStateOrStop $StartCommand
 $TerminalExe = Join-Path $env:LOCALAPPDATA 'Microsoft\WindowsApps\wt.exe'
 $LaunchArguments = @(
     '-w', 'new', '-d', $ProjectRoot,
-    $Claude, '--model', 'sonnet', '--permission-mode', 'auto', '--disallowedTools', 'AskUserQuestion', $Prompt
+    $Claude, '--model', 'sonnet', '--permission-mode', 'dontAsk', '--disallowedTools', 'AskUserQuestion', $Prompt
 )
 $LaunchFailure = $null
 if ($DryRun) {

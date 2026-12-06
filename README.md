@@ -88,7 +88,7 @@ Your own feeds live in `feeds.toml`, which setup manages. Hand edits are fine; s
 
 ### What the unattended run is allowed to do
 
-The morning session must never stall on a permission prompt or a question. It starts in Claude Code's auto mode (a safety classifier decides the tool calls no rule covers; allow rules still apply first and deny rules still block) with the question tool turned off. The rules ship in `.claude/settings.json`, and setup writes the ones that depend on your machine and choices to `.claude/settings.local.json` (out of git). Your global `~/.claude/settings.json` is not touched.
+The morning session must never stall on a permission prompt or a question. It starts in Claude Code's dontAsk mode with the question tool turned off: anything no allow rule covers is refused instead of asked about, so a page it reads cannot steer it outside the runbook. The run writes only under `work/` and to `data/artifact.json`. The rules ship in `.claude/settings.json`, and setup writes the ones that depend on your machine and choices to `.claude/settings.local.json` (out of git). Your global `~/.claude/settings.json` is not touched.
 
 - **Always allowed:** the folder's scripts (`collect.py`, `summarize.py`, `assemble.py`, `build.py`, `runstate.py`), run with your interpreter exactly as the runbook types them, and reading the date.
 - **Turned off:** Claude Code's PowerShell tool, so commands run through Git Bash. On some PCs (for example with PowerShell 7 from the Microsoft Store) that tool asks before every command, whatever the allow rules say.
