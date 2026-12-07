@@ -132,7 +132,8 @@ Invoke-RunStateOrStop $StartCommand
 $TerminalExe = Join-Path $env:LOCALAPPDATA 'Microsoft\WindowsApps\wt.exe'
 $LaunchArguments = @(
     '-w', 'new', '-d', $ProjectRoot,
-    $Claude, '--model', 'sonnet', '--permission-mode', 'dontAsk', '--disallowedTools', 'AskUserQuestion', $Prompt
+    # The prompt goes before --disallowedTools: that option takes a list, so a prompt after it is read as more tool names.
+    $Claude, $Prompt, '--model', 'sonnet', '--permission-mode', 'dontAsk', '--disallowedTools', 'AskUserQuestion'
 )
 $LaunchFailure = $null
 if ($DryRun) {
