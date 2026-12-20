@@ -62,7 +62,9 @@ This is a reading of each source's terms as of 2026-10-27 (Reddit: 2026-11-01), 
 - **Primary sources** (the pages the stories link to): fetched one page at a time, saved locally and quoted only as short facts with links. The digest is for your own reading and is never republished.
 - **Browser fallback**, off by default. It opens pages that block the collector (403/429/503, bot checks, JavaScript-only pages) in a real browser, which gets around bot protection, and tries WebFetch if that fails. With it off, blocked pages are skipped and logged.
 
-X (Twitter) posts are read through fxtwitter's public embed API. [twitterapi.io](https://twitterapi.io) is used only if you set your own `TWITTERAPI_IO_KEY` environment variable.
+X (Twitter) posts use fxtwitter's public embed API by default. To try [Sorsa](https://api.sorsa.io/migrate-from-twitterapi-io) first, set `SORSA_API_KEY` in the environment. This sends just the post ID for one metered, read-only lookup per X link. On failure the reader falls back to fxtwitter. A rejected key disables Sorsa for the rest of the run.
+
+[TwitterAPI.io](https://twitterapi.io) has discontinued its service. Its legacy `TWITTERAPI_IO_KEY` is only considered when no Sorsa key is set and is never sent to Sorsa.
 
 ## Settings
 

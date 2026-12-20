@@ -45,6 +45,7 @@ CELL_TAGS = {"td", "th"}  # a space on each side, so the numbers of neighbouring
 
 
 TWITTERAPI_ACCOUNT_STATUSES = (401, 402, 403)
+sorsa_unavailable = False
 twitterapi_unavailable = False  # set once twitterapi.io rejects the key or account, so the rest of the run goes straight to fxtwitter
 
 
@@ -327,20 +328,54 @@ def parse_fxtwitter_response(payload):
     return f"Post by @{author.get('screen_name', '?')} on {tweet.get('created_at', '?')}:\n\n{tweet.get('text', '')}"
 
 
+def read_sorsa_post(post_id, api_key):
+    """Fetch only the requested ID and keep the credential off redirected requests."""
+    url = "https://api.sorsa.io/v3/tweet-info"
+    check_public_url(url)
+    request = urllib.request.Request(
+        url, data=json.dumps({"tweet_link": post_id}).encode("utf-8"),
+        headers={"User-Agent": USER_AGENT, "Content-Type": "application/json"},
+    )
+    request.add_unredirected_header("ApiKey", api_key)
+    try:
+        with open_url(request, 30) as response:
+            post = json.loads(response.read(MAX_RESPONSE_BYTES))
+    except urllib.error.HTTPError as error:
+        raise SourceError(f"HTTP {error.code} from api.sorsa.io", status=error.code) from None
+    except (OSError, http.client.HTTPException, ValueError):
+        raise SourceError("unusable response from api.sorsa.io") from None
+    if not isinstance(post, dict) or post.get("id") != post_id:
+        raise SourceError("Sorsa did not return the requested post")
+    text = post.get("full_text")
+    if not isinstance(text, str) or not text.strip():
+        raise SourceError("Sorsa returned no text")
+    author = post.get("user")
+    username = author.get("username") if isinstance(author, dict) else None
+    return f"Post by @{username or '?'} on {post.get('created_at') or '?'}:\n\n{text}"
+
+
 def read_x_post(url):
-    global twitterapi_unavailable
+    global twitterapi_unavailable, sorsa_unavailable
     post_id = tweet_id(url)
     if post_id is None:
         raise SourceError("the X link has no post id")
-    if os.environ.get("TWITTERAPI_IO_KEY") and not twitterapi_unavailable:
+    sorsa_key = os.environ.get("SORSA_API_KEY", "").strip()
+    if sorsa_key:
+        if not sorsa_unavailable:
+            try:
+                return read_sorsa_post(post_id, sorsa_key)
+            except SourceError as error:
+                if error.status in (401, 402, 403):
+                    sorsa_unavailable = True
+    elif os.environ.get("TWITTERAPI_IO_KEY") and not twitterapi_unavailable:
         try:
             response_text = http_get(
                 f"https://api.twitterapi.io/twitter/tweets?tweet_ids={post_id}",
                 {"X-API-Key": os.environ["TWITTERAPI_IO_KEY"]},
             )
         except SourceError as error:
-            if error.status in TWITTERAPI_ACCOUNT_STATUSES:
-                twitterapi_unavailable = True  # out of credits or a bad key: it would fail on every X link, so skip it from now on
+            if error.status in TWITTERAPI_ACCOUNT_STATUSES or error.status == 410:
+                twitterapi_unavailable = True  # key or endpoint unavailable for the rest of this run
         else:
             try:
                 return parse_twitterapi_response(json.loads(response_text))
