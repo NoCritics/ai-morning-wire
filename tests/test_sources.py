@@ -35,6 +35,12 @@ def address_answer(*addresses):
 
 
 @pytest.fixture(autouse=True)
+def clear_sorsa_key(monkeypatch):
+    monkeypatch.delenv("SORSA_API_KEY", raising=False)
+    monkeypatch.setattr(sources, "sorsa_unavailable", False)
+
+
+@pytest.fixture(autouse=True)
 def resolve_every_host_to_a_public_address(monkeypatch):
     """No test resolves real DNS: every host is at a public test address unless the test says otherwise."""
     monkeypatch.setattr(sources.socket, "getaddrinfo", lambda host, port, **options: address_answer(PUBLIC_TEST_ADDRESS))
@@ -388,6 +394,32 @@ def x_post_after_twitterapi_failure(monkeypatch, failure):
     sources.read_source("https://x.com/lab/status/1")
     sources.read_source("https://x.com/lab/status/2")
     return calls
+
+
+def test_x_post_uses_separate_sorsa_key_and_preserves_id(monkeypatch):
+    monkeypatch.setenv("SORSA_API_KEY", "test-sorsa")
+    monkeypatch.setenv("TWITTERAPI_IO_KEY", "test-legacy")
+    post_id = "1999999999999999999"
+
+    def respond(request, timeout):
+        assert request.full_url == "https://api.sorsa.io/v3/tweet-info"
+        assert request.get_method() == "POST"
+        assert json.loads(request.data) == {"tweet_link": post_id}
+        assert request.unredirected_hdrs["Apikey"] == "test-sorsa"
+        assert "X-api-key" not in request.headers
+        return io.BytesIO(json.dumps({
+            "id": post_id, "full_text": "Launch", "user": {"username": "lab"}, "created_at": "Sat",
+        }).encode())
+
+    monkeypatch.setattr(sources, "open_url", respond)
+    assert sources.read_x_post(f"https://x.com/lab/status/{post_id}") == "Post by @lab on Sat:\n\nLaunch"
+
+
+def test_x_post_uses_mirror_after_discontinuation(monkeypatch):
+    calls = x_post_after_twitterapi_failure(monkeypatch, sources.SourceError("Gone", status=410))
+    assert calls.count("https://api.twitterapi.io/twitter/tweets?tweet_ids=1") == 1
+    assert "https://api.twitterapi.io/twitter/tweets?tweet_ids=2" not in calls
+    assert calls[-1] == "https://api.fxtwitter.com/status/2"
 
 
 def test_read_source_x_stops_using_twitterapi_after_a_402(monkeypatch):
